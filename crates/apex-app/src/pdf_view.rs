@@ -114,6 +114,27 @@ struct Tex {
     /// Drawn for the dark workspace.
     dark: bool,
     handle: TextureHandle,
+    /// The pass it was last asked for in (shown).
+    used: u64,
+}
+
+/// Drawn pages kept on the GPU at most (a big page is tens of MB).
+const MAX_TEX: usize = 32;
+/// Thumbnails kept at most.
+const MAX_THUMBS: usize = 200;
+
+/// Drops the textures past `max`, those of the pages farthest from `cur`
+/// first; none asked for in pass `now` (on screen) goes. A page dropped
+/// is asked for again when it is shown.
+fn evict(map: &mut HashMap<usize, Tex>, max: usize, cur: usize, now: u64) {
+    if map.len() <= max {
+        return;
+    }
+    let mut old: Vec<usize> = map.iter().filter(|(_, t)| t.used != now).map(|(i, _)| *i).collect();
+    old.sort_unstable_by_key(|i| std::cmp::Reverse(i.abs_diff(cur)));
+    for i in old.into_iter().take(map.len() - max) {
+        map.remove(&i);
+    }
 }
 
 /// Selected text: page and char indices (inclusive, in drawing order).
@@ -481,7 +502,7 @@ impl PdfView {
         let (size, rgba) = fit_side(d.size, d.rgba, side);
         let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
         let handle = ctx.load_texture(format!("pdf-{}-{}-{}", self.id, d.page, thumb), img, egui::TextureOptions::LINEAR);
-        let t = Tex { rev: d.rev, width: d.width, dark: d.dark, handle };
+        let t = Tex { rev: d.rev, width: d.width, dark: d.dark, handle, used: ctx.cumulative_pass_nr() };
         if thumb {
             self.thumbs.insert(d.page, t);
         } else {
@@ -493,8 +514,11 @@ impl PdfView {
     /// is on its way or there).
     fn want(&mut self, ctx: &egui::Context, i: usize, width: u32) -> bool {
         let rev = self.doc.revision;
-        let have = if width <= pages::THUMB_PX { self.thumbs.get(&i) } else { self.tex.get(&i) };
         let dark = self.dark();
+        let mut have = if width <= pages::THUMB_PX { self.thumbs.get_mut(&i) } else { self.tex.get_mut(&i) };
+        if let Some(t) = &mut have {
+            t.used = ctx.cumulative_pass_nr();
+        }
         if have.is_some_and(|t| t.rev == rev && t.width == width && t.dark == dark) || self.pending.contains(&(i, width, rev, dark)) {
             return true;
         }
@@ -523,6 +547,14 @@ impl PdfView {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
+        self.view_ui(ui, shell);
+        // After the pages on screen were asked for: they stay.
+        let now = ui.ctx().cumulative_pass_nr();
+        evict(&mut self.tex, MAX_TEX, self.cur, now);
+        evict(&mut self.thumbs, MAX_THUMBS, self.cur, now);
+    }
+
+    fn view_ui(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
         let _ = shell;
         self.refresh();
         self.receive(ui.ctx());
@@ -568,10 +600,10 @@ impl PdfView {
         }
         let (next, prev, home, end, copy, find, all, esc, f5) = ui.input_mut(|i| {
             (
-                i.consume_key(Modifiers::NONE, Key::PageDown) && self.layout == Layout::Single || i.consume_key(Modifiers::CTRL, Key::PageDown),
-                i.consume_key(Modifiers::NONE, Key::PageUp) && self.layout == Layout::Single || i.consume_key(Modifiers::CTRL, Key::PageUp),
-                i.consume_key(Modifiers::CTRL, Key::Home),
-                i.consume_key(Modifiers::CTRL, Key::End),
+                i.consume_key(Modifiers::NONE, Key::PageDown) && self.layout == Layout::Single || i.consume_key(Modifiers::COMMAND, Key::PageDown),
+                i.consume_key(Modifiers::NONE, Key::PageUp) && self.layout == Layout::Single || i.consume_key(Modifiers::COMMAND, Key::PageUp),
+                i.consume_key(Modifiers::COMMAND, Key::Home),
+                i.consume_key(Modifiers::COMMAND, Key::End),
                 i.consume_key(Modifiers::COMMAND, Key::C) || i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
                 i.consume_key(Modifiers::COMMAND, Key::F),
                 i.consume_key(Modifiers::COMMAND, Key::A),

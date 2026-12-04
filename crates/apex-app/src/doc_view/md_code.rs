@@ -564,7 +564,9 @@ impl DocView {
                 let row = c.text.chars().take(a).filter(|&ch| ch == '\n').count();
                 c.scroll_row = Some(row);
             }
-            let old = editable.then(|| c.text.clone());
+            // The text before, for undo: copied only in a frame with input
+            // that may change it (not on every repaint of a long source).
+            let old = (editable && ui.input(|i| i.events.iter().any(may_edit))).then(|| c.text.clone());
             let changed = source_area(ui, id, c, (size, src), (lines, wrap), editable);
             if let Some(old) = old.filter(|_| changed) {
                 c.record(old, cursor);
@@ -591,6 +593,13 @@ impl DocView {
             });
         });
     }
+}
+
+/// Whether an input event may change the text of a field (pointer moves,
+/// clicks, scrolling and copying don't).
+fn may_edit(e: &egui::Event) -> bool {
+    use egui::Event as E;
+    !matches!(e, E::PointerMoved(_) | E::MouseMoved(_) | E::PointerButton { .. } | E::PointerGone | E::MouseWheel { .. } | E::Zoom(_) | E::WindowFocused(_) | E::Copy | E::Key { pressed: false, .. })
 }
 
 /// The find (and replace) bar of the source.

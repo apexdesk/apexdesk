@@ -19,17 +19,26 @@ pub const PACKAGE: &str = "com.apexdesk.app";
 fn android_main(app: AndroidApp) {
     let started = web_time::Instant::now();
     let _ = APP.set(app.clone());
+    // The system log; crate::diag adds a crash report in the data folder.
     std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
     environment(&app);
     let _ = egui_winit::clipboard::ANDROID.set((clipboard_text, |text| set_clipboard_text(text)));
     crate::diag::install();
     apex_io::picture::set_decoder(|b| crate::images::decode(b).map(|d| (d.width, d.height, d.rgba.to_vec())));
     let prefs = crate::settings::Settings::load();
-    let mut options = crate::options(None, eframe::Renderer::Wgpu, &prefs, false);
+    // OpenGL ES unless the settings say wgpu (`renderer=wgpu`): Vulkan
+    // drivers of older devices (Mali on Android 11, 32-bit) fail to start
+    // it, and the window library allows one event loop per process, so
+    // there is no second try in the same run.
+    let renderer = crate::renderer(&prefs);
+    let mut options = crate::options(None, renderer, &prefs, false);
     options.android_app = Some(app);
     let result = eframe::run_native("ApexDesk", options, Box::new(move |cc| Ok(Box::new(crate::app::App::new(cc, Vec::new(), None, started)))));
+    // A start that failed is also kept in the log of the data folder.
     if let Err(e) = result {
-        log(&format!("eframe: {e}"));
+        let text = format!("eframe ({renderer}): {e}");
+        log(&text);
+        crate::diag::error(&text);
     }
 }
 

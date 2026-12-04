@@ -28,15 +28,26 @@ pub(crate) fn breaks_freely(c: char) -> bool {
     )
 }
 
+/// Closing punctuation, small kana and the like: no line starts with them.
+const NO_START: &str = "!%),.:;?]}¢°’”‰′″℃、。々〉》」』】〕〗〙〛゛゜ゝゞ・ヽヾ！％），．：；？］｝｡｣､･ﾞﾟ￠ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿｧｨｩｪｫｬｭｮｯｰー‐゠–〜～…‥〻〟»›︐︑︒︓︔︕︖︶︸︺︼︾﹀﹂﹄﹈︘";
+/// Opening brackets and the like: no line ends with them.
+const NO_END: &str = "$([{£¥‘“〈《「『【〔〖〘〚〝＄（［｛｢￡￥«‹︵︷︹︻︽︿﹁﹃﹇︗";
+
 /// No line may start with these.
 pub(crate) fn no_line_start(c: char) -> bool {
-    "!%),.:;?]}¢°’”‰′″℃、。々〉》」』】〕〗〙〛゛゜ゝゞ・ヽヾ！％），．：；？］｝｡｣､･ﾞﾟ￠ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿｧｨｩｪｫｬｭｮｯｰー‐゠–〜～…‥〻〟»›︐︑︒︓︔︕︖︶︸︺︼︾﹀﹂﹄﹈︘"
-        .contains(c)
+    // Most text is ASCII: its few are matched without scanning the list.
+    if c.is_ascii() {
+        return matches!(c, '!' | '%' | ')' | ',' | '.' | ':' | ';' | '?' | ']' | '}');
+    }
+    NO_START.contains(c)
 }
 
 /// No line may end with these.
 pub(crate) fn no_line_end(c: char) -> bool {
-    "$([{£¥‘“〈《「『【〔〖〘〚〝＄（［｛｢￡￥«‹︵︷︹︻︽︿﹁﹃﹇︗".contains(c)
+    if c.is_ascii() {
+        return matches!(c, '$' | '(' | '[' | '{');
+    }
+    NO_END.contains(c)
 }
 
 /// Punctuation that may hang past the right edge
@@ -93,5 +104,15 @@ mod tests {
         assert!(!allowed('漢', '︒') && !allowed('﹁', '漢'));
         assert!(upright_in_vertical('漢') && upright_in_vertical('︒') && upright_in_vertical('Ａ'));
         assert!(!upright_in_vertical('a') && !upright_in_vertical('ー') && !upright_in_vertical('1'));
+    }
+
+    /// The ASCII shortcut answers as the lists do.
+    #[test]
+    fn ascii_fast_path_same_as_lists() {
+        for u in 0..=0x2FFFF {
+            let Some(c) = char::from_u32(u) else { continue };
+            assert_eq!(no_line_start(c), NO_START.contains(c), "{u:X}");
+            assert_eq!(no_line_end(c), NO_END.contains(c), "{u:X}");
+        }
     }
 }

@@ -76,13 +76,13 @@ pub(super) fn ready() -> (egui::Context, PdfView) {
 fn keys_move_between_pages() {
     let (ctx, mut v) = ready();
     assert_eq!(v.page_count(), 3);
-    frame(&ctx, &mut v, vec![key(Key::End, Modifiers::CTRL)]);
+    frame(&ctx, &mut v, vec![key(Key::End, Modifiers::COMMAND)]);
     assert_eq!(v.cur, 2);
-    frame(&ctx, &mut v, vec![key(Key::Home, Modifiers::CTRL)]);
+    frame(&ctx, &mut v, vec![key(Key::Home, Modifiers::COMMAND)]);
     assert_eq!(v.cur, 0);
-    frame(&ctx, &mut v, vec![key(Key::PageDown, Modifiers::CTRL)]);
+    frame(&ctx, &mut v, vec![key(Key::PageDown, Modifiers::COMMAND)]);
     assert_eq!(v.cur, 1);
-    frame(&ctx, &mut v, vec![key(Key::PageUp, Modifiers::CTRL)]);
+    frame(&ctx, &mut v, vec![key(Key::PageUp, Modifiers::COMMAND)]);
     assert_eq!(v.cur, 0);
 }
 
@@ -336,4 +336,19 @@ fn comments_pane_keeps_its_width() {
     }
     // The pane growing would shrink the page's fit zoom frame after frame.
     assert!(widths.windows(2).skip(3).all(|w| (w[0] - w[1]).abs() < 1e-3), "{widths:?}");
+}
+
+/// Past the cap the pages farthest from the current one go, never one
+/// shown in this pass.
+#[test]
+fn page_textures_evicted_farthest_first() {
+    let ctx = egui::Context::default();
+    let tex = |used: u64| super::Tex { rev: 0, width: 64, dark: false, handle: ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]), Default::default()), used };
+    let mut map: std::collections::HashMap<usize, super::Tex> = (0..40).map(|i| (i, tex(1))).collect();
+    // Page 39 is on screen now, far as it is.
+    map.get_mut(&39).unwrap().used = 2;
+    super::evict(&mut map, 32, 5, 2);
+    assert_eq!(map.len(), 32);
+    assert!(map.contains_key(&39) && map.contains_key(&5) && map.contains_key(&0));
+    assert!(!map.contains_key(&38) && !map.contains_key(&31));
 }
