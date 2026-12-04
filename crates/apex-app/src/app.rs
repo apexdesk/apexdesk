@@ -395,7 +395,7 @@ const SHORTCUT_ZOOM_RESET: KeyboardShortcut = KeyboardShortcut::new(Modifiers::C
 const SHORTCUT_FULLSCREEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F11);
 const SHORTCUT_PALETTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Q);
 const SHORTCUT_CAPTURE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::I);
-const SHORTCUT_FOLD_TOOLSTRIP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::F1);
+const SHORTCUT_FOLD_TOOLSTRIP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F1);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, files: Vec<PathBuf>, incoming: Option<std::sync::mpsc::Receiver<PathBuf>>, started: Instant) -> App {
@@ -2479,7 +2479,7 @@ impl eframe::App for App {
         }
         fonts::apply(&ctx);
         theme::fade_frame(&ctx);
-        crate::window_frame::native(frame);
+        crate::window_frame::native(&ctx, frame);
         if let (Some(v), Some(t)) = (&mut self.perf, frame.info().cpu_usage) {
             v.push(t);
             let now = Instant::now();
@@ -2640,6 +2640,8 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     let buttons = crate::window_frame::buttons_width(&ctx);
                     let right = 260.0_f32.min(ui.available_width() * 0.4) + 8.0 + self.qat_width() + buttons;
+                    // macOS's window buttons, at the left.
+                    ui.add_space(crate::window_frame::left_inset(&ctx));
                     ui.allocate_ui(egui::vec2((ui.available_width() - right).max(0.0), 28.0), |ui| self.tab_bar(ui));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if buttons > 0.0 {

@@ -85,11 +85,12 @@ pub fn library() -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
         dirs.push(PathBuf::from("/usr/lib/apexdesk/components/pdfium/lib"));
     }
-    // In ApexDesk.app: Contents/Frameworks, beside Contents/MacOS.
+    // In ApexDesk.app: Contents/Frameworks, beside Contents/MacOS (the
+    // program's own folder: `program_dir` is the one holding the app).
     if cfg!(target_os = "macos")
-        && let Some(d) = crate::portable::program_dir()
+        && let Some(contents) = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|c| c.to_path_buf()))
     {
-        dirs.push(d.join("../Frameworks"));
+        dirs.push(contents.join("Frameworks"));
     }
     // A build's own copy (target/pdfium beside target/debug, or its deps);
     // installed, the folders above the program's may be anyone's (C:\).

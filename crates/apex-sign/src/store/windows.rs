@@ -62,10 +62,33 @@ pub(super) fn list() -> Result<Vec<KeyCert>, Error> {
     Ok(store.certs().into_iter().filter(|(_, k)| *k).map(|(cert, _)| KeyCert { cert, place: "Windows".into(), label: String::new(), needs_pin: false, loc: Loc::System }).collect())
 }
 
-/// A CNG key, freed on drop.
-struct CngSigner {
-    key: NCRYPT_KEY_HANDLE,
+/// A key handle from CryptAcquireCertificatePrivateKey, freed on drop
+/// when Windows says the caller frees it.
+struct Key {
+    h: HCRYPTPROV_OR_NCRYPT_KEY_HANDLE,
+    spec: CERT_KEY_SPEC,
     free: bool,
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        if !self.free || self.h == 0 {
+            return;
+        }
+        // SAFETY: a handle this acquired, of the kind `spec` says.
+        unsafe {
+            if self.spec == CERT_NCRYPT_KEY_SPEC {
+                NCryptFreeObject(self.h);
+            } else {
+                CryptReleaseContext(self.h, 0);
+            }
+        }
+    }
+}
+
+/// A CNG key and its certificate.
+struct CngSigner {
+    key: Key,
     cert: Cert,
     chain: Vec<Cert>,
     kind: KeyKind,
@@ -89,6 +112,8 @@ pub(super) fn signer(cert: &Cert) -> Result<Box<dyn Signer>, KeyError> {
         CertFreeCertificateContext(ctx);
         ok != 0
     };
+    // Freed on every way out from here.
+    let key = Key { h: key, spec, free: ok && free != 0 };
     if !ok || spec != CERT_NCRYPT_KEY_SPEC {
         return Err(KeyError::Other("the certificate's private key can't be used".into()));
     }
@@ -101,16 +126,7 @@ pub(super) fn signer(cert: &Cert) -> Result<Box<dyn Signer>, KeyError> {
     }
     let chain = signer::chain_from(cert, &pool);
     let kind = KeyKind::of(cert)?;
-    Ok(Box::new(CngSigner { key, free: free != 0, cert: cert.clone(), chain, kind }))
-}
-
-impl Drop for CngSigner {
-    fn drop(&mut self) {
-        if self.free {
-            // SAFETY: a key handle this acquired.
-            unsafe { NCryptFreeObject(self.key) };
-        }
-    }
+    Ok(Box::new(CngSigner { key, cert: cert.clone(), chain, kind }))
 }
 
 impl Signer for CngSigner {
@@ -135,11 +151,18 @@ impl Signer for CngSigner {
             KeyKind::Rsa(_) => (&padding as *const _ as *const core::ffi::c_void, BCRYPT_PAD_PKCS1),
             _ => (std::ptr::null(), 0),
         };
-        let mut out = vec![0u8; 1024];
+        // The signature's size first, then the signature.
         let mut len = 0u32;
+        // SAFETY: no output buffer: only the size is written; the padding
+        // outlives the call.
+        let hr = unsafe { NCryptSignHash(self.key.h, info, digest.as_ptr(), digest.len() as u32, std::ptr::null_mut(), 0, &mut len, flags) };
+        if hr != 0 {
+            return Err(Error::new(format!("Windows couldn't sign ({:#010x})", hr as u32)));
+        }
+        let mut out = vec![0u8; len as usize];
         // SAFETY: the buffers are as long as said; the padding outlives
         // the call.
-        let hr = unsafe { NCryptSignHash(self.key, info, digest.as_ptr(), digest.len() as u32, out.as_mut_ptr(), out.len() as u32, &mut len, flags) };
+        let hr = unsafe { NCryptSignHash(self.key.h, info, digest.as_ptr(), digest.len() as u32, out.as_mut_ptr(), out.len() as u32, &mut len, flags) };
         if hr != 0 {
             return Err(Error::new(format!("Windows couldn't sign ({:#010x})", hr as u32)));
         }

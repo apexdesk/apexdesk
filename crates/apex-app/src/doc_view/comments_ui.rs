@@ -256,7 +256,7 @@ impl DocView {
     // --- Menus --------------------------------------------------------------------------
 
     pub(super) fn comment_menu_items(&mut self, ui: &mut egui::Ui) {
-        if ui.add(egui::Button::new(tr("comment.new")).shortcut_text("Ctrl+Alt+M")).clicked() {
+        if ui.add(egui::Button::new(tr("comment.new")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Alt+M"))).clicked() {
             self.new_comment();
             ui.close();
         }
@@ -313,7 +313,7 @@ impl DocView {
 
     /// Context menu entries for the comment at the caret.
     pub(super) fn comment_context_items(&mut self, ui: &mut egui::Ui) {
-        if ui.add(egui::Button::new(tr("comment.new")).shortcut_text("Ctrl+Alt+M")).clicked() {
+        if ui.add(egui::Button::new(tr("comment.new")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Alt+M"))).clicked() {
             self.new_comment();
             ui.close();
         }

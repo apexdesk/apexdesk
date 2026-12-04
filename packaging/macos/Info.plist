@@ -15,6 +15,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<!-- Office files only, never code or configuration ones (no
 	     public.plain-text: source code conforms to it). Types macOS may not
 	     know without Office or LibreOffice installed are imported below. -->

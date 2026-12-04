@@ -1,3 +1,13 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -142,6 +142,7 @@
+ features = [
+     "std",
+     "NSArray",
++    "NSData",
+     "NSString",
+     "NSEnumerator",
+     "NSGeometry",
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -205,6 +205,21 @@
@@ -230,59 +240,237 @@
  			Ok(img) => img.into_rgba8(),
 --- a/src/platform/osx.rs
 +++ b/src/platform/osx.rs
-@@ -213,6 +213,32 @@
+@@ -18,10 +18,10 @@
+ 	ClassType,
+ };
+ use objc2_app_kit::{
+-	NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeString,
++	NSPasteboard, NSPasteboardItem, NSPasteboardTypeHTML, NSPasteboardTypeString,
+ 	NSPasteboardURLReadingFileURLsOnlyKey,
+ };
+-use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber, NSString, NSURL};
++use objc2_foundation::{ns_string, NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
+ use std::{
+ 	borrow::Cow,
+ 	panic::{RefUnwindSafe, UnwindSafe},
+@@ -91,6 +91,55 @@
+ 	unsafe { NSImage::initWithCGImage_size(NSImage::alloc(), &cg_image, size) }
+ }
+ 
++/// The pasteboard type of a format named by its MIME type: the system's
++/// own for text, HTML, RTF and PNG, and a reverse-DNS one made from the
++/// name for others (`application/x-apexdesk-cells` is
++/// `com.apexdesk.application.x-apexdesk-cells`). (ApexDesk patch.)
++fn pasteboard_type(mime: &str) -> String {
++	match mime {
++		"text/plain" => "public.utf8-plain-text".into(),
++		"text/html" => "public.html".into(),
++		"text/rtf" | "application/rtf" => "public.rtf".into(),
++		"image/png" => "public.png".into(),
++		other => {
++			let name: String = other
++				.chars()
++				.map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '.' })
++				.collect();
++			format!("com.apexdesk.{name}")
++		}
++	}
++}
++
++/// The MIME type of a pasteboard type `pasteboard_type` makes. (ApexDesk patch.)
++fn mime_of(pasteboard_type: &str) -> Option<String> {
++	Some(match pasteboard_type {
++		"public.utf8-plain-text" => "text/plain".into(),
++		"public.html" => "text/html".into(),
++		"public.rtf" => "text/rtf".into(),
++		"public.png" => "image/png".into(),
++		// The type's first dot was the MIME type's slash.
++		other => other.strip_prefix("com.apexdesk.")?.replacen('.', "/", 1),
++	})
++}
++
++/// Formats kept as strings (the system converts their encodings).
++fn is_text(mime: &str) -> bool {
++	matches!(mime, "text/plain" | "text/html")
++}
++
++/// HTML for the pasteboard: a whole document that says it is UTF-8 (some
++/// programs read it as Windows Latin 1 otherwise).
++///
++/// See:
++/// https://bugzilla.mozilla.org/show_bug.cgi?id=466599
++/// https://bugs.chromium.org/p/chromium/issues/detail?id=11957
++fn html_document(html: &str) -> String {
++	format!(
++		r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{html}</body></html>"#,
++	)
++}
++
+ pub(crate) struct Clipboard {
+ 	pasteboard: Retained<NSPasteboard>,
+ }
+@@ -145,6 +194,26 @@
+ 		})
+ 	}
+ 
++	/// The first pasteboard item's content of `mime`, as bytes (text as
++	/// UTF-8). (ApexDesk patch.)
++	fn bytes_of(&self, mime: &str) -> Option<Vec<u8>> {
++		let type_ = NSString::from_str(&pasteboard_type(mime));
++		autoreleasepool(|_| {
++			let items = self.pasteboard.pasteboardItems()?;
++			for item in items {
++				if is_text(mime) {
++					if let Some(s) = item.stringForType(&type_) {
++						return Some(s.to_string().into_bytes());
++					}
++				} else if let Some(data) = item.dataForType(&type_) {
++					// SAFETY: the data is not modified while it is copied.
++					return Some(unsafe { data.as_bytes_unchecked() }.to_vec());
++				}
++			}
++			None
++		})
++	}
++
+ 	// fn get_binary_contents(&mut self) -> Result<Option<ClipboardContent>, Box<dyn std::error::Error>> {
+ 	// 	let string_class: Id<NSObject> = {
+ 	// 		let cls: Id<Class> = unsafe { Id::from_ptr(class("NSString")) };
+@@ -213,6 +282,36 @@
  		unsafe { self.clipboard.string_from_type(NSPasteboardTypeHTML) }
  	}
  
-+	// ApexDesk patch: text and HTML by name; other formats are not read on macOS yet.
++	// ApexDesk patch: formats by MIME type (see `pasteboard_type`).
 +	pub(crate) fn format(self, names: &[&str]) -> Result<(String, Vec<u8>), Error> {
 +		for &name in names {
-+			let read = match name {
-+				"text/plain" => unsafe { self.clipboard.string_from_type(NSPasteboardTypeString) },
-+				"text/html" => unsafe { self.clipboard.string_from_type(NSPasteboardTypeHTML) },
-+				_ => continue,
-+			};
-+			if let Ok(s) = read {
-+				return Ok((name.to_string(), s.into_bytes()));
++			if let Some(bytes) = self.clipboard.bytes_of(name) {
++				return Ok((name.to_string(), bytes));
 +			}
 +		}
 +		Err(Error::ContentNotAvailable)
 +	}
 +
++	// ApexDesk patch: the formats of the pasteboard's items, as MIME types
++	// where they have one.
 +	pub(crate) fn formats(self) -> Result<Vec<String>, Error> {
-+		let mut names = Vec::new();
-+		if unsafe { self.clipboard.string_from_type(NSPasteboardTypeHTML) }.is_ok() {
-+			names.push("text/html".to_string());
-+		}
-+		if unsafe { self.clipboard.string_from_type(NSPasteboardTypeString) }.is_ok() {
-+			names.push("text/plain".to_string());
-+		}
-+		Ok(names)
++		autoreleasepool(|_| {
++			let mut names = Vec::new();
++			let items = self.clipboard.pasteboard.pasteboardItems()
++				.ok_or_else(|| Error::unknown("NSPasteboard#pasteboardItems errored"))?;
++			for item in items {
++				for t in item.types() {
++					if let Some(m) = mime_of(&t.to_string()) {
++						if !names.contains(&m) {
++							names.push(m);
++						}
++					}
++				}
++			}
++			Ok(names)
++		})
 +	}
 +
  	#[cfg(feature = "image-data")]
  	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
  		use objc2_app_kit::NSPasteboardTypeTIFF;
-@@ -298,6 +324,16 @@
+@@ -298,17 +397,45 @@
  		}
  	}
  
-+	// ApexDesk patch: text and HTML; other formats are left out on macOS yet.
++	// ApexDesk patch: every format in one pasteboard item, each under its
++	// type (see `pasteboard_type`): text and HTML as strings, the others
++	// (RTF, ApexDesk's own) as data.
 +	pub(crate) fn formats(self, formats: &[(&str, &[u8])]) -> Result<(), Error> {
-+		let get = |n: &str| formats.iter().find(|f| f.0 == n).map(|f| String::from_utf8_lossy(f.1));
-+		match (get("text/html"), get("text/plain")) {
-+			(Some(html), alt) => self.html(html, alt),
-+			(None, Some(text)) => self.text(text),
-+			(None, None) => Err(Error::ContentNotAvailable),
++		if formats.is_empty() {
++			return Err(Error::ContentNotAvailable);
++		}
++		let success = autoreleasepool(|_| {
++			let item = NSPasteboardItem::new();
++			let mut ok = true;
++			for &(mime, bytes) in formats {
++				let type_ = NSString::from_str(&pasteboard_type(mime));
++				ok &= if is_text(mime) {
++					let text = String::from_utf8_lossy(bytes);
++					let text = if mime == "text/html" { html_document(&text).into() } else { text };
++					item.setString_forType(&NSString::from_str(&text), &type_)
++				} else {
++					item.setData_forType(&NSData::with_bytes(bytes), &type_)
++				};
++			}
++			self.clipboard.clear();
++			let items = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
++			ok && self.clipboard.pasteboard.writeObjects(&items)
++		});
++
++		add_clipboard_exclusions(self.clipboard, self.exclude_from_history);
++
++		if success {
++			Ok(())
++		} else {
++			Err(Error::unknown("NSPasteboard#writeObjects: returned false"))
 +		}
 +	}
 +
  	pub(crate) fn html(self, html: Cow<'_, str>, alt: Option<Cow<'_, str>>) -> Result<(), Error> {
  		self.clipboard.clear();
  		// Text goes to the clipboard as UTF-8 but may be interpreted as Windows Latin 1.
+ 		// This wrapping forces it to be interpreted as UTF-8.
+-		//
+-		// See:
+-		// https://bugzilla.mozilla.org/show_bug.cgi?id=466599
+-		// https://bugs.chromium.org/p/chromium/issues/detail?id=11957
+-		let html = format!(
+-			r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{html}</body></html>"#,
+-		);
++		let html = html_document(&html);
+ 		let html_nss = NSString::from_str(&html);
+ 		// Make sure that we pass a pointer to the string and not the object itself.
+ 		let mut success =
 --- a/src/platform/windows.rs
 +++ b/src/platform/windows.rs
-@@ -643,6 +643,54 @@
+@@ -44,9 +44,7 @@
+ 	use image::ImageEncoder;
+ 	use std::{convert::TryInto, mem::size_of, ptr::copy_nonoverlapping};
+ 	use windows_sys::Win32::{
+-		Graphics::Gdi::{
+-			DeleteObject, BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, HGDIOBJ, LCS_GM_IMAGES,
+-		},
++		Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, LCS_GM_IMAGES},
+ 		System::Ole::CF_DIBV5,
+ 	};
+ 
+@@ -115,14 +113,17 @@
+ 			// If the non-allocating version of the function failed, we need to assign the new bytes to
+ 			// the global allocation.
+ 			if let Cow::Owned(new_pixels) = rgba_to_win(dst_pixels_slice) {
+-				// SAFETY: `data_ptr` is valid to write to and has no outstanding mutable borrows, and
++				// SAFETY: `pixels_dst` is valid to write to and has no outstanding mutable borrows, and
+ 				// `new_pixels` will be the same length as the original bytes.
+-				copy_nonoverlapping::<u8>(new_pixels.as_ptr(), data_ptr, new_pixels.len())
++				// ApexDesk patch: the pixels go after the header (they were
++				// written over it).
++				copy_nonoverlapping::<u8>(new_pixels.as_ptr(), pixels_dst, new_pixels.len())
+ 			}
+ 		}
+ 
+ 		if unsafe { SetClipboardData(CF_DIBV5 as u32, hdata as HANDLE) }.failure() {
+-			unsafe { DeleteObject(hdata as HGDIOBJ) };
++			// ApexDesk patch: memory from GlobalAlloc goes back with GlobalFree.
++			unsafe { GlobalFree(hdata) };
+ 			Err(last_error("SetClipboardData failed with error"))
+ 		} else {
+ 			Ok(())
+@@ -159,7 +160,8 @@
+ 		}
+ 
+ 		if unsafe { SetClipboardData(format_id, hdata as HANDLE) }.failure() {
+-			unsafe { DeleteObject(hdata as HGDIOBJ) };
++			// ApexDesk patch: memory from GlobalAlloc goes back with GlobalFree.
++			unsafe { GlobalFree(hdata) };
+ 			Err(last_error("SetClipboardData failed with error"))
+ 		} else {
+ 			Ok(())
+@@ -643,6 +645,54 @@
  		image_data::read_cf_dibv5(&mut data)
  	}
  
@@ -337,7 +525,7 @@
  	pub(crate) fn file_list(self) -> Result<Vec<PathBuf>, Error> {
  		let _clipboard_assertion = self.clipboard?;
  
-@@ -685,6 +733,38 @@
+@@ -685,6 +735,38 @@
  		)
  	}
  
@@ -376,7 +564,7 @@
  	pub(crate) fn html(self, html: Cow<'_, str>, alt: Option<Cow<'_, str>>) -> Result<(), Error> {
  		let open_clipboard = self.clipboard?;
  
-@@ -895,6 +975,33 @@
+@@ -895,6 +977,33 @@
  	}
  }
  

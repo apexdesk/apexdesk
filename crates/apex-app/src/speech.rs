@@ -175,6 +175,7 @@ pub fn events() -> Vec<Event> {
 /// "es_ES" or "es-es" as "es-ES".
 /// A document's language without its region, for a speech program or
 /// protocol line: letters only (else none), as the document says anything.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn primary_lang(lang: &str) -> String {
     let p = lang.split(['-', '_']).next().unwrap_or("").to_lowercase();
     if p.len() <= 8 && p.bytes().all(|b| b.is_ascii_alphabetic()) { p } else { String::new() }

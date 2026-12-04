@@ -1,7 +1,8 @@
 //! ApexDesk's own window frame on the desktop. The system's title bar goes
 //! and the row of tabs takes its place: its empty part moves the window (a
 //! double click maximizes or restores it), the buttons at its right
-//! minimize, maximize and close, and the edges resize the window. The
+//! minimize, maximize and close (on macOS its own buttons stay, at the
+//! left), and the edges resize the window. The
 //! corners are rounded while the window isn't maximized: by the system on
 //! macOS and Windows 11, painted by ApexDesk elsewhere. Never on Android;
 //! File > Options > "Use the system's title bar" turns it off.
@@ -40,10 +41,10 @@ pub fn viewport(b: egui::ViewportBuilder, own: bool, round: bool) -> egui::Viewp
 }
 
 /// macOS keeps its window (rounded, with a shadow and resizable edges)
-/// with the title bar and its buttons hidden.
+/// and its close, minimize and zoom buttons, over a transparent title bar.
 #[cfg(target_os = "macos")]
 fn frameless(b: egui::ViewportBuilder, _round: bool) -> egui::ViewportBuilder {
-    b.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false).with_titlebar_buttons_shown(false)
+    b.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false).with_titlebar_buttons_shown(true)
 }
 
 /// Windows 11 rounds the window itself (see `native`).
@@ -59,30 +60,48 @@ fn frameless(b: egui::ViewportBuilder, round: bool) -> egui::ViewportBuilder {
 }
 
 /// Once the window exists: Windows 11 rounds its corners (Windows 10
-/// leaves them square).
+/// leaves them square). The system's title bar, when it is used, is dark
+/// or light as ApexDesk's theme is (the system's own theme may differ).
 #[cfg(windows)]
-pub fn native(frame: &eframe::Frame) {
+pub fn native(ctx: &egui::Context, frame: &eframe::Frame) {
+    use std::sync::atomic::AtomicU8;
+
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
     static DONE: AtomicBool = AtomicBool::new(false);
-    if !on() || DONE.swap(true, Relaxed) {
+    /// The theme and system theme the title bar was last set for (winit
+    /// sets it again when the system's theme changes).
+    static TITLE: AtomicU8 = AtomicU8::new(u8::MAX);
+    let Ok(h) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = h.as_raw() else { return };
+    let hwnd = HWND(h.hwnd.get() as *mut _);
+    if on() {
+        if !DONE.swap(true, Relaxed) {
+            let pref = DWMWCP_ROUND;
+            // SAFETY: the handle is this window's, and the value is the
+            // attribute's own type and size.
+            unsafe {
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const pref).cast(), size_of_val(&pref) as u32);
+            }
+        }
         return;
     }
-    if let Ok(h) = frame.window_handle()
-        && let RawWindowHandle::Win32(h) = h.as_raw()
-    {
-        let pref = DWMWCP_ROUND;
-        // SAFETY: the handle is this window's, and the value is the
-        // attribute's own type and size.
+    let dark = ctx.global_style().visuals.dark_mode;
+    let system = ctx.input(|i| i.raw.system_theme.map_or(0, |t| 1 + (t == egui::Theme::Dark) as u8));
+    let key = dark as u8 | system << 1;
+    if TITLE.swap(key, Relaxed) != key {
+        let value = windows::core::BOOL::from(dark);
+        // SAFETY: as above; the attribute takes a BOOL (Windows 10 20H1
+        // and later; older ones ignore it).
         unsafe {
-            let _ = DwmSetWindowAttribute(HWND(h.hwnd.get() as *mut _), DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const pref).cast(), size_of_val(&pref) as u32);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const value).cast(), size_of_val(&value) as u32);
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn native(_frame: &eframe::Frame) {}
+pub fn native(_ctx: &egui::Context, _frame: &eframe::Frame) {}
 
 /// Maximized or full screen: no edges to resize and no rounded corners.
 fn filling(ctx: &egui::Context) -> bool {
@@ -116,9 +135,15 @@ pub fn title_area(ui: &egui::Ui, rect: Rect) {
     }
 }
 
-/// The width the window buttons take.
+/// The width the window buttons take (macOS's own are at the left).
 pub fn buttons_width(ctx: &egui::Context) -> f32 {
-    if on() && !full_screen(ctx) { 3.0 * BUTTON.x + 6.0 } else { 0.0 }
+    if on() && cfg!(not(target_os = "macos")) && !full_screen(ctx) { 3.0 * BUTTON.x + 6.0 } else { 0.0 }
+}
+
+/// The room left free at the title bar's left for macOS's close,
+/// minimize and zoom buttons.
+pub fn left_inset(ctx: &egui::Context) -> f32 {
+    if on() && cfg!(target_os = "macos") && !full_screen(ctx) { 78.0 } else { 0.0 }
 }
 
 fn full_screen(ctx: &egui::Context) -> bool {
@@ -137,7 +162,7 @@ enum Glyph {
 /// right-to-left `ui`. Full screen has none (F11 leaves it).
 pub fn buttons(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    if !on() || full_screen(&ctx) {
+    if buttons_width(&ctx) == 0.0 {
         return;
     }
     ui.spacing_mut().item_spacing.x = 0.0;

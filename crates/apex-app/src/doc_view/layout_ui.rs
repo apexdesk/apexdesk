@@ -353,11 +353,11 @@ impl DocView {
     }
 
     pub(super) fn breaks_items(&mut self, ui: &mut egui::Ui) {
-        if ui.add(egui::Button::new(tr("doc.page_break")).shortcut_text("Ctrl+Enter")).clicked() {
+        if ui.add(egui::Button::new(tr("doc.page_break")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Enter"))).clicked() {
             self.insert_break(BreakKind::Page);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("layout.column_break")).shortcut_text("Ctrl+Shift+Enter")).clicked() {
+        if ui.add(egui::Button::new(tr("layout.column_break")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Shift+Enter"))).clicked() {
             self.insert_break(BreakKind::Column);
             ui.close();
         }

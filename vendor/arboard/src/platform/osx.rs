@@ -18,10 +18,10 @@ use objc2::{
 	ClassType,
 };
 use objc2_app_kit::{
-	NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeString,
+	NSPasteboard, NSPasteboardItem, NSPasteboardTypeHTML, NSPasteboardTypeString,
 	NSPasteboardURLReadingFileURLsOnlyKey,
 };
-use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber, NSString, NSURL};
+use objc2_foundation::{ns_string, NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
 use std::{
 	borrow::Cow,
 	panic::{RefUnwindSafe, UnwindSafe},
@@ -91,6 +91,55 @@ fn image_from_pixels(
 	unsafe { NSImage::initWithCGImage_size(NSImage::alloc(), &cg_image, size) }
 }
 
+/// The pasteboard type of a format named by its MIME type: the system's
+/// own for text, HTML, RTF and PNG, and a reverse-DNS one made from the
+/// name for others (`application/x-apexdesk-cells` is
+/// `com.apexdesk.application.x-apexdesk-cells`). (ApexDesk patch.)
+fn pasteboard_type(mime: &str) -> String {
+	match mime {
+		"text/plain" => "public.utf8-plain-text".into(),
+		"text/html" => "public.html".into(),
+		"text/rtf" | "application/rtf" => "public.rtf".into(),
+		"image/png" => "public.png".into(),
+		other => {
+			let name: String = other
+				.chars()
+				.map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '.' })
+				.collect();
+			format!("com.apexdesk.{name}")
+		}
+	}
+}
+
+/// The MIME type of a pasteboard type `pasteboard_type` makes. (ApexDesk patch.)
+fn mime_of(pasteboard_type: &str) -> Option<String> {
+	Some(match pasteboard_type {
+		"public.utf8-plain-text" => "text/plain".into(),
+		"public.html" => "text/html".into(),
+		"public.rtf" => "text/rtf".into(),
+		"public.png" => "image/png".into(),
+		// The type's first dot was the MIME type's slash.
+		other => other.strip_prefix("com.apexdesk.")?.replacen('.', "/", 1),
+	})
+}
+
+/// Formats kept as strings (the system converts their encodings).
+fn is_text(mime: &str) -> bool {
+	matches!(mime, "text/plain" | "text/html")
+}
+
+/// HTML for the pasteboard: a whole document that says it is UTF-8 (some
+/// programs read it as Windows Latin 1 otherwise).
+///
+/// See:
+/// https://bugzilla.mozilla.org/show_bug.cgi?id=466599
+/// https://bugs.chromium.org/p/chromium/issues/detail?id=11957
+fn html_document(html: &str) -> String {
+	format!(
+		r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{html}</body></html>"#,
+	)
+}
+
 pub(crate) struct Clipboard {
 	pasteboard: Retained<NSPasteboard>,
 }
@@ -142,6 +191,26 @@ impl Clipboard {
 			}
 
 			Err(Error::ContentNotAvailable)
+		})
+	}
+
+	/// The first pasteboard item's content of `mime`, as bytes (text as
+	/// UTF-8). (ApexDesk patch.)
+	fn bytes_of(&self, mime: &str) -> Option<Vec<u8>> {
+		let type_ = NSString::from_str(&pasteboard_type(mime));
+		autoreleasepool(|_| {
+			let items = self.pasteboard.pasteboardItems()?;
+			for item in items {
+				if is_text(mime) {
+					if let Some(s) = item.stringForType(&type_) {
+						return Some(s.to_string().into_bytes());
+					}
+				} else if let Some(data) = item.dataForType(&type_) {
+					// SAFETY: the data is not modified while it is copied.
+					return Some(unsafe { data.as_bytes_unchecked() }.to_vec());
+				}
+			}
+			None
 		})
 	}
 
@@ -213,30 +282,34 @@ impl<'clipboard> Get<'clipboard> {
 		unsafe { self.clipboard.string_from_type(NSPasteboardTypeHTML) }
 	}
 
-	// ApexDesk patch: text and HTML by name; other formats are not read on macOS yet.
+	// ApexDesk patch: formats by MIME type (see `pasteboard_type`).
 	pub(crate) fn format(self, names: &[&str]) -> Result<(String, Vec<u8>), Error> {
 		for &name in names {
-			let read = match name {
-				"text/plain" => unsafe { self.clipboard.string_from_type(NSPasteboardTypeString) },
-				"text/html" => unsafe { self.clipboard.string_from_type(NSPasteboardTypeHTML) },
-				_ => continue,
-			};
-			if let Ok(s) = read {
-				return Ok((name.to_string(), s.into_bytes()));
+			if let Some(bytes) = self.clipboard.bytes_of(name) {
+				return Ok((name.to_string(), bytes));
 			}
 		}
 		Err(Error::ContentNotAvailable)
 	}
 
+	// ApexDesk patch: the formats of the pasteboard's items, as MIME types
+	// where they have one.
 	pub(crate) fn formats(self) -> Result<Vec<String>, Error> {
-		let mut names = Vec::new();
-		if unsafe { self.clipboard.string_from_type(NSPasteboardTypeHTML) }.is_ok() {
-			names.push("text/html".to_string());
-		}
-		if unsafe { self.clipboard.string_from_type(NSPasteboardTypeString) }.is_ok() {
-			names.push("text/plain".to_string());
-		}
-		Ok(names)
+		autoreleasepool(|_| {
+			let mut names = Vec::new();
+			let items = self.clipboard.pasteboard.pasteboardItems()
+				.ok_or_else(|| Error::unknown("NSPasteboard#pasteboardItems errored"))?;
+			for item in items {
+				for t in item.types() {
+					if let Some(m) = mime_of(&t.to_string()) {
+						if !names.contains(&m) {
+							names.push(m);
+						}
+					}
+				}
+			}
+			Ok(names)
+		})
 	}
 
 	#[cfg(feature = "image-data")]
@@ -324,13 +397,37 @@ impl<'clipboard> Set<'clipboard> {
 		}
 	}
 
-	// ApexDesk patch: text and HTML; other formats are left out on macOS yet.
+	// ApexDesk patch: every format in one pasteboard item, each under its
+	// type (see `pasteboard_type`): text and HTML as strings, the others
+	// (RTF, ApexDesk's own) as data.
 	pub(crate) fn formats(self, formats: &[(&str, &[u8])]) -> Result<(), Error> {
-		let get = |n: &str| formats.iter().find(|f| f.0 == n).map(|f| String::from_utf8_lossy(f.1));
-		match (get("text/html"), get("text/plain")) {
-			(Some(html), alt) => self.html(html, alt),
-			(None, Some(text)) => self.text(text),
-			(None, None) => Err(Error::ContentNotAvailable),
+		if formats.is_empty() {
+			return Err(Error::ContentNotAvailable);
+		}
+		let success = autoreleasepool(|_| {
+			let item = NSPasteboardItem::new();
+			let mut ok = true;
+			for &(mime, bytes) in formats {
+				let type_ = NSString::from_str(&pasteboard_type(mime));
+				ok &= if is_text(mime) {
+					let text = String::from_utf8_lossy(bytes);
+					let text = if mime == "text/html" { html_document(&text).into() } else { text };
+					item.setString_forType(&NSString::from_str(&text), &type_)
+				} else {
+					item.setData_forType(&NSData::with_bytes(bytes), &type_)
+				};
+			}
+			self.clipboard.clear();
+			let items = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
+			ok && self.clipboard.pasteboard.writeObjects(&items)
+		});
+
+		add_clipboard_exclusions(self.clipboard, self.exclude_from_history);
+
+		if success {
+			Ok(())
+		} else {
+			Err(Error::unknown("NSPasteboard#writeObjects: returned false"))
 		}
 	}
 
@@ -338,13 +435,7 @@ impl<'clipboard> Set<'clipboard> {
 		self.clipboard.clear();
 		// Text goes to the clipboard as UTF-8 but may be interpreted as Windows Latin 1.
 		// This wrapping forces it to be interpreted as UTF-8.
-		//
-		// See:
-		// https://bugzilla.mozilla.org/show_bug.cgi?id=466599
-		// https://bugs.chromium.org/p/chromium/issues/detail?id=11957
-		let html = format!(
-			r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{html}</body></html>"#,
-		);
+		let html = html_document(&html);
 		let html_nss = NSString::from_str(&html);
 		// Make sure that we pass a pointer to the string and not the object itself.
 		let mut success =

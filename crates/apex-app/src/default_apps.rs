@@ -187,6 +187,11 @@ mod sys {
 
     const ROLES_ALL: u32 = 0xFFFF_FFFF;
 
+    // UTType's framework (AppKit loads it too; named, the class is there
+    // for certain).
+    #[link(name = "UniformTypeIdentifiers", kind = "framework")]
+    unsafe extern "C" {}
+
     #[link(name = "CoreServices", kind = "framework")]
     unsafe extern "C" {
         fn LSSetDefaultRoleHandlerForContentType(content_type: CFStringRef, role: u32, bundle_id: CFStringRef) -> i32;
@@ -272,8 +277,9 @@ mod sys {
         let (Some(ws_class), Some(ut_class)) = (AnyClass::get(c"NSWorkspace"), AnyClass::get(c"UTType")) else { return 0 };
         // SAFETY: Objective-C messages to classes that exist, checked to
         // answer them; CFURL and CFString are the same objects as NSURL
-        // and NSString (toll-free bridged), alive for the calls.
-        unsafe {
+        // and NSString (toll-free bridged), alive for the calls. The
+        // objects they return autoreleased go with the pool.
+        objc2::rc::autoreleasepool(|_| unsafe {
             let ws: *mut AnyObject = msg_send![ws_class, sharedWorkspace];
             if ws.is_null() {
                 return 0;
@@ -297,7 +303,30 @@ mod sys {
                 sent += 1;
             }
             sent
+        })
+    }
+
+    /// Whether `t` opens with the program `me` (a bundle id).
+    fn opens_with(t: &CFString, me: &str) -> bool {
+        handler(t).is_some_and(|c| c.eq_ignore_ascii_case(me))
+    }
+
+    /// The old call for the types that don't open with `me` yet; the
+    /// extensions of those that still don't.
+    fn old_call(types: &[(&str, CFString)], me: &str) -> Vec<String> {
+        let id = CFString::new(me);
+        let mut failed = Vec::new();
+        for (ext, t) in types {
+            if opens_with(t, me) {
+                continue;
+            }
+            // SAFETY: valid strings for the call.
+            let st = unsafe { LSSetDefaultRoleHandlerForContentType(t.as_concrete_TypeRef(), ROLES_ALL, id.as_concrete_TypeRef()) };
+            if st != 0 || !opens_with(t, me) {
+                failed.push(format!(".{ext}"));
+            }
         }
+        failed
     }
 
     pub fn make_default(groups: &[Group]) -> Result<Done, String> {
@@ -311,31 +340,33 @@ mod sys {
         // SAFETY: a valid URL for the call.
         unsafe { LSRegisterURL(app.as_concrete_TypeRef(), 1) };
         let types: Vec<(&str, CFString)> = groups.iter().flat_map(|g| g.types()).filter_map(|(ext, _)| uti(ext).map(|t| (*ext, t))).collect();
+        let me = id.to_string();
         let (tx, rx) = mpsc::channel();
         let sent = workspace(&app, &types.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), &tx);
-        if sent > 0 {
-            let until = Instant::now() + Duration::from_secs(5);
+        if sent == 0 {
+            // Before macOS 12: the old call, which answers at once.
+            let failed = old_call(&types, &me);
+            return if failed.is_empty() { Ok(Done::Set) } else { Err(failed.join(", ")) };
+        }
+        // The answers come when Launch Services (and the user, where macOS
+        // asks) is done: they're waited for in a thread, not in the window.
+        // Then what each type opens with: the old call where it isn't
+        // ApexDesk yet, and the ones that still aren't, in the log.
+        let names: Vec<(&'static str, String)> = types.iter().map(|(ext, t)| (*ext, t.to_string())).collect();
+        let _ = apex_fs::thread::Builder::new().name("default-apps".into()).spawn(move || {
+            let until = Instant::now() + Duration::from_secs(30);
             for _ in 0..sent {
                 if rx.recv_timeout(until.saturating_duration_since(Instant::now())).is_err() {
                     break;
                 }
             }
-        }
-        // Then what each type opens with: the old call where it isn't
-        // ApexDesk yet, and the ones that still aren't, named.
-        let me = id.to_string();
-        let mut failed = Vec::new();
-        for (ext, t) in &types {
-            if handler(t).is_some_and(|c| c.eq_ignore_ascii_case(&me)) {
-                continue;
+            let types: Vec<(&str, CFString)> = names.iter().map(|(ext, t)| (*ext, CFString::new(t))).collect();
+            let failed = old_call(&types, &me);
+            if !failed.is_empty() {
+                crate::diag::error(&format!("default program for {}: not set", failed.join(", ")));
             }
-            // SAFETY: valid strings for the call.
-            let st = unsafe { LSSetDefaultRoleHandlerForContentType(t.as_concrete_TypeRef(), ROLES_ALL, id.as_concrete_TypeRef()) };
-            if st != 0 || !handler(t).is_some_and(|c| c.eq_ignore_ascii_case(&me)) {
-                failed.push(format!(".{ext}"));
-            }
-        }
-        if failed.is_empty() { Ok(Done::Set) } else { Err(failed.join(", ")) }
+        });
+        Ok(Done::Set)
     }
 
     #[cfg(test)]

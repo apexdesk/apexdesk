@@ -122,19 +122,19 @@ impl DocView {
 
     fn clipboard_items(&mut self, ui: &mut egui::Ui) {
         let has = !self.sel.is_empty();
-        if ui.add_enabled(has, egui::Button::new(tr("edit.cut")).shortcut_text("Ctrl+X")).clicked() {
+        if ui.add_enabled(has, egui::Button::new(tr("edit.cut")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+X"))).clicked() {
             self.copy(ui.ctx(), true);
             ui.close();
         }
-        if ui.add_enabled(has, egui::Button::new(tr("edit.copy")).shortcut_text("Ctrl+C")).clicked() {
+        if ui.add_enabled(has, egui::Button::new(tr("edit.copy")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+C"))).clicked() {
             self.copy(ui.ctx(), false);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("edit.paste")).shortcut_text("Ctrl+V")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.paste")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+V"))).clicked() {
             self.request_paste(ui.ctx(), false);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("doc.paste_plain")).shortcut_text("Ctrl+Shift+V")).clicked() {
+        if ui.add(egui::Button::new(tr("doc.paste_plain")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Shift+V"))).clicked() {
             self.request_paste(ui.ctx(), true);
             ui.close();
         }
@@ -185,7 +185,7 @@ impl DocView {
                 self.remove_link(Some(hit));
                 ui.close();
             }
-        } else if ui.add(egui::Button::new(format!("{}…", tr("doc.link"))).shortcut_text("Ctrl+K")).clicked() {
+        } else if ui.add(egui::Button::new(format!("{}…", tr("doc.link"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+K"))).clicked() {
             self.open_link_dialog(None);
             ui.close();
         }
@@ -202,7 +202,7 @@ impl DocView {
                 self.change_case(c);
             }
         });
-        if ui.add(egui::Button::new(format!("{}…", tr("font.title"))).shortcut_text("Ctrl+D")).clicked() {
+        if ui.add(egui::Button::new(format!("{}…", tr("font.title"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+D"))).clicked() {
             self.open_font_dialog();
             ui.close();
         }
@@ -221,7 +221,7 @@ impl DocView {
             }
         });
         ui.separator();
-        if ui.add(egui::Button::new(tr("format.clear")).shortcut_text("Ctrl+Space")).clicked() {
+        if ui.add(egui::Button::new(tr("format.clear")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Space"))).clicked() {
             self.clear_formatting(true);
             ui.close();
         }

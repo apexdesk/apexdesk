@@ -18,22 +18,34 @@ pub fn attach(tui: bool) {
         fn AllocConsole() -> i32;
         fn GetConsoleWindow() -> *mut c_void;
         fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
     }
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
     // SAFETY: plain Win32 calls without pointers passed in.
     unsafe {
         if !GetConsoleWindow().is_null() {
             return;
         }
-        let out = GetStdHandle(STD_OUTPUT_HANDLE);
-        let redirected = !out.is_null() && out as isize != -1;
+        // Output and errors each go to a file or pipe, or to the console:
+        // `apexdesk cat x > out.txt` still shows its errors.
+        let handles = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
+            let h = GetStdHandle(which);
+            (which, h, !h.is_null() && h as isize != -1)
+        });
         if tui {
             // The interface draws on a console: the shell's one would read
             // the same keys, so it gets its own window.
             AllocConsole();
-        } else if !redirected {
+        } else if handles.iter().any(|&(_, _, redirected)| !redirected) {
             AttachConsole(ATTACH_PARENT_PROCESS);
+            // The ones redirected stay where they went.
+            for (which, h, redirected) in handles {
+                if redirected {
+                    SetStdHandle(which, h);
+                }
+            }
         }
     }
 }

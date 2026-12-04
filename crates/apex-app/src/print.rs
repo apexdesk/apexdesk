@@ -197,29 +197,54 @@ pub fn parse_range(s: &str, n: usize) -> Option<Vec<usize>> {
 
 // --- printers ----------------------------------------------------------------------
 
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 fn command(cmd: &str) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut c = std::process::Command::new(cmd);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console flashing up.
-        c.creation_flags(0x0800_0000);
-    }
-    c
+    std::process::Command::new(cmd)
 }
 
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let out = command(cmd).args(args).stdin(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Installed printers and the default one.
+/// Installed printers (local and network ones) and the default one, as
+/// Windows lists them.
 #[cfg(windows)]
 pub(crate) fn list_printers() -> (Vec<String>, Option<String>) {
-    let ps = |script: &str| run(&apex_io::safe_path::windows_program(r"System32\WindowsPowerShell\v1.0\powershell.exe").to_string_lossy(), &["-NoProfile", "-NonInteractive", "-Command", script]);
-    let names: Vec<String> = ps("Get-Printer | ForEach-Object Name").map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default();
-    let default = ps("(Get-CimInstance Win32_Printer -Filter 'Default=true').Name").map(|s| s.trim().to_string()).filter(|d| names.contains(d));
+    use windows::Win32::Graphics::Printing::{EnumPrintersW, GetDefaultPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W};
+    use windows::core::{PCWSTR, PWSTR};
+    let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+    let mut names = Vec::new();
+    let (mut needed, mut count) = (0u32, 0u32);
+    // The first call asks for the size.
+    let _ = unsafe { EnumPrintersW(flags, PCWSTR::null(), 4, None, &mut needed, &mut count) };
+    if needed > 0 {
+        // u64s: the entries hold pointers, so the buffer is aligned for them.
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: the slice covers the buffer's bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 8) };
+        if unsafe { EnumPrintersW(flags, PCWSTR::null(), 4, Some(bytes), &mut needed, &mut count) }.is_ok() {
+            // SAFETY: Windows wrote `count` entries at the buffer's start.
+            let infos = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<PRINTER_INFO_4W>(), count as usize) };
+            for info in infos {
+                if !info.pPrinterName.is_null() {
+                    if let Ok(n) = unsafe { info.pPrinterName.to_string() } {
+                        names.push(n);
+                    }
+                }
+            }
+        }
+    }
+    let mut len = 0u32;
+    let _ = unsafe { GetDefaultPrinterW(None, &mut len) };
+    let default = (len > 0)
+        .then(|| {
+            let mut buf = vec![0u16; len as usize];
+            unsafe { GetDefaultPrinterW(Some(PWSTR(buf.as_mut_ptr())), &mut len) }.as_bool().then(|| String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]))
+        })
+        .flatten()
+        .filter(|d| names.contains(d));
     (names, default)
 }
 
@@ -241,7 +266,7 @@ fn send_to_printer(printer: &str, copies: u32, sides: Sides, path: &std::path::P
     apex_fs::thread::Builder::new()
         .name("apex-print".into())
         .spawn(move || {
-            if let Err(e) = gdi::print_pages(&printer, &devmode, &name, &bytes, &sizes) {
+            if let Err(e) = gdi::print_pages(&printer, devmode, &name, &bytes, &sizes) {
                 crate::diag::error(&format!("printing to {printer}: {e}"));
             }
         })
@@ -266,10 +291,33 @@ mod gdi {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// The printer's settings (its DEVMODE, as bytes: drivers add their own
-    /// part after the structure) with the copies, sides and the first
-    /// page's orientation.
-    pub fn settings(printer: &str, copies: u32, sides: Sides, first: (f64, f64)) -> Result<Vec<u8>, String> {
+    /// A printer's DEVMODE: drivers add their own part after the
+    /// structure, so it is a buffer of the driver's size (of u64s, aligned
+    /// for the structure).
+    pub struct DevMode(Vec<u64>);
+
+    impl DevMode {
+        fn new(size: usize) -> DevMode {
+            DevMode(vec![0u64; size.div_ceil(8)])
+        }
+
+        pub fn ptr(&mut self) -> *mut DEVMODEW {
+            self.0.as_mut_ptr().cast()
+        }
+
+        fn get(&mut self) -> &mut DEVMODEW {
+            // SAFETY: the buffer is at least as large as a DEVMODEW, aligned, and holds one.
+            unsafe { &mut *self.ptr() }
+        }
+    }
+
+    fn orientation(size: (f64, f64)) -> i16 {
+        (if size.0 > size.1 { DMORIENT_LANDSCAPE } else { DMORIENT_PORTRAIT }) as i16
+    }
+
+    /// The printer's settings with the copies, sides and the first page's
+    /// orientation.
+    pub fn settings(printer: &str, copies: u32, sides: Sides, first: (f64, f64)) -> Result<DevMode, String> {
         let name = wide(printer);
         let mut h = PRINTER_HANDLE::default();
         unsafe { OpenPrinterW(PCWSTR(name.as_ptr()), &mut h, None) }.map_err(|e| e.message())?;
@@ -278,16 +326,15 @@ mod gdi {
             if size < std::mem::size_of::<DEVMODEW>() as i32 {
                 return Err(format!("{printer}: no settings"));
             }
-            let mut buf = vec![0u8; size as usize];
-            let dm = buf.as_mut_ptr().cast::<DEVMODEW>();
+            let mut buf = DevMode::new(size as usize);
+            let dm = buf.ptr();
             if unsafe { DocumentPropertiesW(None, h, PCWSTR(name.as_ptr()), Some(dm), None, DM_OUT_BUFFER.0) } < 0 {
                 return Err(format!("{printer}: no settings"));
             }
-            // SAFETY: the buffer is as large as the driver asked, and holds a DEVMODEW.
-            let d = unsafe { &mut *dm };
+            let d = buf.get();
             let mut fields = DM_COPIES.0 | DM_ORIENTATION.0;
             d.Anonymous1.Anonymous1.dmCopies = copies.clamp(1, i16::MAX as u32) as i16;
-            d.Anonymous1.Anonymous1.dmOrientation = if first.0 > first.1 { DMORIENT_LANDSCAPE } else { DMORIENT_PORTRAIT } as i16;
+            d.Anonymous1.Anonymous1.dmOrientation = orientation(first);
             // A manual pass prints one side at a time.
             let duplex = match sides {
                 Sides::LongEdge => Some(DMDUP_VERTICAL),
@@ -313,16 +360,14 @@ mod gdi {
 
     /// Draws the pages of `pdf` and prints them on `printer`, each page at
     /// its size from the paper's corner, made smaller when it doesn't fit.
-    pub fn print_pages(printer: &str, devmode: &[u8], doc_name: &str, pdf: &std::sync::Arc<[u8]>, sizes: &[(f64, f64)]) -> Result<(), String> {
+    pub fn print_pages(printer: &str, mut devmode: DevMode, doc_name: &str, pdf: &std::sync::Arc<[u8]>, sizes: &[(f64, f64)]) -> Result<(), String> {
         let (dev, name) = (wide(printer), wide(doc_name));
-        let dc = unsafe { CreateDCW(PCWSTR::null(), PCWSTR(dev.as_ptr()), PCWSTR::null(), Some(devmode.as_ptr().cast())) };
+        let dc = unsafe { CreateDCW(PCWSTR::null(), PCWSTR(dev.as_ptr()), PCWSTR::null(), Some(devmode.ptr().cast_const())) };
         if dc.is_invalid() {
             return Err(format!("{printer}: can't be opened"));
         }
         let cap = |i| unsafe { GetDeviceCaps(Some(dc), i) };
         let (dpi_x, dpi_y) = (cap(LOGPIXELSX).max(1), cap(LOGPIXELSY).max(1));
-        let (paper_w, paper_h) = (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT));
-        let (off_x, off_y) = (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY));
         let info = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: PCWSTR(name.as_ptr()), ..Default::default() };
         if unsafe { StartDocW(dc, &info) } <= 0 {
             let _ = unsafe { DeleteDC(dc) };
@@ -330,6 +375,17 @@ mod gdi {
         }
         let mut result = Ok(());
         for (i, &(w_pt, h_pt)) in sizes.iter().enumerate() {
+            // A page turned the other way from the one before: the paper
+            // turns too (allowed between pages).
+            let turn = orientation((w_pt, h_pt));
+            if unsafe { devmode.get().Anonymous1.Anonymous1.dmOrientation } != turn {
+                let d = devmode.get();
+                d.Anonymous1.Anonymous1.dmOrientation = turn;
+                d.dmFields = DEVMODE_FIELD_FLAGS(d.dmFields.0 | DM_ORIENTATION.0);
+                unsafe { ResetDCW(dc, devmode.ptr().cast_const()) };
+            }
+            let (paper_w, paper_h) = (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT));
+            let (off_x, off_y) = (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY));
             // The page on the paper, in device pixels.
             let (mut w, mut h) = (w_pt / 72.0 * dpi_x as f64, h_pt / 72.0 * dpi_y as f64);
             if paper_w > 0 && paper_h > 0 {
@@ -363,6 +419,8 @@ mod gdi {
             let ok = unsafe {
                 StartPage(dc) > 0 && {
                     SetStretchBltMode(dc, HALFTONE);
+                    // HALFTONE wants the brush origin set after it.
+                    let _ = SetBrushOrgEx(dc, 0, 0, None);
                     let drawn = StretchDIBits(dc, -off_x, -off_y, w.round() as i32, h.round() as i32, 0, 0, pw as i32, ph as i32, Some(bgra.as_ptr().cast()), &bmi, DIB_RGB_COLORS, SRCCOPY);
                     EndPage(dc) > 0 && drawn != 0
                 }

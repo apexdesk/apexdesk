@@ -50,7 +50,7 @@ pub fn install() {
 }
 
 /// Makes the application's delegate one of a subclass of its own class
-/// that answers `application:openFiles:`.
+/// that answers `application:openURLs:` and `application:openFiles:`.
 fn teach_delegate() {
     let Some(app) = AnyClass::get(c"NSApplication") else { return };
     // SAFETY: on the main thread, where AppKit sends the notification.
@@ -62,38 +62,89 @@ fn teach_delegate() {
         if app.is_null() {
             return;
         }
-        let delegate: *mut AnyObject = msg_send![app, delegate];
-        let Some(delegate) = delegate.as_ref() else { return };
+        let delegate_ptr: *mut AnyObject = msg_send![app, delegate];
+        let Some(delegate) = delegate_ptr.as_ref() else { return };
         let Some(mut class) = ClassBuilder::new(c"ApexDeskApplicationDelegate", delegate.class()) else { return };
+        class.add_method(sel!(application:openURLs:), open_urls as unsafe extern "C-unwind" fn(_, _, _, _));
         class.add_method(sel!(application:openFiles:), open_files as unsafe extern "C-unwind" fn(_, _, _, _));
         AnyObject::set_class(delegate, class.register());
+        // AppKit notes which messages the delegate answers when it is set:
+        // set again, it sees the new ones. The window library keeps its
+        // delegate alive meanwhile.
+        let nil: *mut AnyObject = std::ptr::null_mut();
+        let _: () = msg_send![app, setDelegate: nil];
+        let _: () = msg_send![app, setDelegate: delegate_ptr];
+    }
+}
+
+/// `-[NSApplicationDelegate application:openURLs:]` (what AppKit sends
+/// when the delegate has it): `urls` is an NSArray of NSURLs; the files'
+/// ones are taken.
+unsafe extern "C-unwind" fn open_urls(_this: &AnyObject, _cmd: Sel, _app: *mut AnyObject, urls: *mut AnyObject) {
+    // Nothing unwinds into AppKit.
+    let paths = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut paths = Vec::new();
+        // SAFETY: AppKit calls this with an array of URLs; each path's
+        // bytes are copied while the array is alive.
+        unsafe {
+            let count: usize = if urls.is_null() { 0 } else { msg_send![urls, count] };
+            for i in 0..count {
+                let url: *mut AnyObject = msg_send![urls, objectAtIndex: i];
+                if url.is_null() {
+                    continue;
+                }
+                let file: bool = msg_send![url, isFileURL];
+                if !file {
+                    continue;
+                }
+                let bytes: *const c_char = msg_send![url, fileSystemRepresentation];
+                if !bytes.is_null() {
+                    paths.push(PathBuf::from(OsStr::from_bytes(CStr::from_ptr(bytes).to_bytes())));
+                }
+            }
+        }
+        paths
+    }));
+    if let Ok(paths) = paths {
+        receive(paths);
     }
 }
 
 /// `-[NSApplicationDelegate application:openFiles:]`: `files` is an
 /// NSArray of NSString paths.
 unsafe extern "C-unwind" fn open_files(_this: &AnyObject, _cmd: Sel, app: *mut AnyObject, files: *mut AnyObject) {
-    let mut paths = Vec::new();
-    // SAFETY: AppKit calls this with its application and an array of
-    // strings; each string's bytes are copied while the array is alive.
-    unsafe {
-        let count: usize = if files.is_null() { 0 } else { msg_send![files, count] };
-        for i in 0..count {
-            let name: *mut AnyObject = msg_send![files, objectAtIndex: i];
-            if name.is_null() {
-                continue;
-            }
-            let bytes: *const c_char = msg_send![name, fileSystemRepresentation];
-            if !bytes.is_null() {
-                paths.push(PathBuf::from(OsStr::from_bytes(CStr::from_ptr(bytes).to_bytes())));
+    // Nothing unwinds into AppKit.
+    let paths = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut paths = Vec::new();
+        // SAFETY: AppKit calls this with an array of strings; each
+        // string's bytes are copied while the array is alive.
+        unsafe {
+            let count: usize = if files.is_null() { 0 } else { msg_send![files, count] };
+            for i in 0..count {
+                let name: *mut AnyObject = msg_send![files, objectAtIndex: i];
+                if name.is_null() {
+                    continue;
+                }
+                let bytes: *const c_char = msg_send![name, fileSystemRepresentation];
+                if !bytes.is_null() {
+                    paths.push(PathBuf::from(OsStr::from_bytes(CStr::from_ptr(bytes).to_bytes())));
+                }
             }
         }
-        // The system waits for the answer (0: the files were taken).
-        if !app.is_null() {
-            let _: () = msg_send![app, replyToOpenOrPrint: 0usize];
+        paths
+    }));
+    // The system waits for the answer (0: the files were taken, 2: a
+    // failure).
+    let reply: usize = if paths.is_ok() { 0 } else { 2 };
+    if !app.is_null() {
+        // SAFETY: AppKit's application, which takes this answer.
+        unsafe {
+            let _: () = msg_send![app, replyToOpenOrPrint: reply];
         }
     }
-    receive(paths);
+    if let Ok(paths) = paths {
+        receive(paths);
+    }
 }
 
 fn receive(paths: Vec<PathBuf>) {

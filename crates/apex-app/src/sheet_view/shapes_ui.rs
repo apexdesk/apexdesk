@@ -345,11 +345,11 @@ impl SheetView {
     }
 
     pub(super) fn shape_context_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text("Ctrl+X")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+X"))).clicked() {
             self.copy_shape(ui.ctx(), true);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text("Ctrl+C")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+C"))).clicked() {
             self.copy_shape(ui.ctx(), false);
             ui.close();
         }

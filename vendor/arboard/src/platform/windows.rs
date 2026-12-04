@@ -44,9 +44,7 @@ mod image_data {
 	use image::ImageEncoder;
 	use std::{convert::TryInto, mem::size_of, ptr::copy_nonoverlapping};
 	use windows_sys::Win32::{
-		Graphics::Gdi::{
-			DeleteObject, BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, HGDIOBJ, LCS_GM_IMAGES,
-		},
+		Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, LCS_GM_IMAGES},
 		System::Ole::CF_DIBV5,
 	};
 
@@ -115,14 +113,17 @@ mod image_data {
 			// If the non-allocating version of the function failed, we need to assign the new bytes to
 			// the global allocation.
 			if let Cow::Owned(new_pixels) = rgba_to_win(dst_pixels_slice) {
-				// SAFETY: `data_ptr` is valid to write to and has no outstanding mutable borrows, and
+				// SAFETY: `pixels_dst` is valid to write to and has no outstanding mutable borrows, and
 				// `new_pixels` will be the same length as the original bytes.
-				copy_nonoverlapping::<u8>(new_pixels.as_ptr(), data_ptr, new_pixels.len())
+				// ApexDesk patch: the pixels go after the header (they were
+				// written over it).
+				copy_nonoverlapping::<u8>(new_pixels.as_ptr(), pixels_dst, new_pixels.len())
 			}
 		}
 
 		if unsafe { SetClipboardData(CF_DIBV5 as u32, hdata as HANDLE) }.failure() {
-			unsafe { DeleteObject(hdata as HGDIOBJ) };
+			// ApexDesk patch: memory from GlobalAlloc goes back with GlobalFree.
+			unsafe { GlobalFree(hdata) };
 			Err(last_error("SetClipboardData failed with error"))
 		} else {
 			Ok(())
@@ -159,7 +160,8 @@ mod image_data {
 		}
 
 		if unsafe { SetClipboardData(format_id, hdata as HANDLE) }.failure() {
-			unsafe { DeleteObject(hdata as HGDIOBJ) };
+			// ApexDesk patch: memory from GlobalAlloc goes back with GlobalFree.
+			unsafe { GlobalFree(hdata) };
 			Err(last_error("SetClipboardData failed with error"))
 		} else {
 			Ok(())

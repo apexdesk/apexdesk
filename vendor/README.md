@@ -134,7 +134,12 @@ program offers.
 - `src/platform/windows.rs`: `text/html` is "HTML Format" (with its
   header), `text/rtf` "Rich Text Format", any other name a registered
   clipboard format.
-- `src/platform/osx.rs`: text and HTML.
+- `src/platform/osx.rs`: all formats in one pasteboard item: `text/plain`,
+  `text/html` and `text/rtf` as the system's types, any other name as
+  `com.apexdesk.<name>` (its slash a dot).
+- `src/platform/windows.rs` also fixes two bugs of upstream's images: the
+  converted pixels went over the bitmap's header, and memory from
+  `GlobalAlloc` was freed with `DeleteObject`.
 - `src/platform/linux/mod.rs`: the Wayland data-control backend answers
   that it can't (ApexDesk uses smithay-clipboard there).
 

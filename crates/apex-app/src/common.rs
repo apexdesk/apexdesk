@@ -650,20 +650,41 @@ fn utc_offset(secs: i64) -> i64 {
 
 #[cfg(windows)]
 fn utc_offset(secs: i64) -> i64 {
+    /// SYSTEMTIME: year, month, day of week, day, hour, minute, second, ms.
+    type SystemTime = [u16; 8];
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn FileTimeToLocalFileTime(utc: *const [u32; 2], local: *mut [u32; 2]) -> i32;
+        fn FileTimeToSystemTime(time: *const [u32; 2], out: *mut SystemTime) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(zone: *const std::ffi::c_void, utc: *const SystemTime, local: *mut SystemTime) -> i32;
     }
     // FILETIME: 100 ns ticks since 1601.
-    let ticks = (secs.clamp(-11_644_473_600, LAST_SECOND) + 11_644_473_600) as u64 * 10_000_000;
+    let secs = secs.clamp(-11_644_473_600, LAST_SECOND);
+    let ticks = (secs + 11_644_473_600) as u64 * 10_000_000;
     let utc = [ticks as u32, (ticks >> 32) as u32];
-    let mut local = [0u32; 2];
-    // SAFETY: both pointers are valid FILETIMEs.
-    if unsafe { FileTimeToLocalFileTime(&utc, &mut local) } == 0 {
+    let (mut st, mut local) = ([0u16; 8], [0u16; 8]);
+    // SAFETY: valid FILETIME and SYSTEMTIMEs; no zone: the current one,
+    // with the daylight saving time rules of that date (unlike
+    // FileTimeToLocalFileTime, which uses today's).
+    if unsafe { FileTimeToSystemTime(&utc, &mut st) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &st, &mut local) == 0 } {
         return 0;
     }
-    let local = (local[0] as u64 | (local[1] as u64) << 32) as i64;
-    (local - ticks as i64) / 10_000_000
+    // Both as seconds: the difference is the offset.
+    let seconds = |t: &SystemTime| {
+        let days = days_from_civil(t[0] as i64, t[1] as i64, t[3] as i64);
+        days * 86_400 + t[4] as i64 * 3600 + t[5] as i64 * 60 + t[6] as i64
+    };
+    seconds(&local) - seconds(&st)
+}
+
+/// Days since 1970-01-01 of a date (proleptic Gregorian).
+#[cfg(windows)]
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -722,20 +743,40 @@ pub fn open_external(target: &str) -> bool {
 /// The user's name for notes and comments: the full name from the system
 /// account, or the login name.
 pub fn user_name() -> String {
-    let login = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-    #[cfg(unix)]
-    if let Ok(passwd) = apex_fs::read_to_string("/etc/passwd") {
-        for line in passwd.lines() {
-            let f: Vec<&str> = line.split(':').collect();
-            if f.len() > 4 && f[0] == login {
-                let full = f[4].split(',').next().unwrap_or("").trim();
-                if !full.is_empty() {
-                    return full.to_string();
-                }
-            }
-        }
+    #[cfg(all(unix, not(target_os = "android")))]
+    if let Some(name) = account_name() {
+        return name;
     }
-    login
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default()
+}
+
+/// The full name of the account running the program, else its login name,
+/// as the system's user database has them (/etc/passwd, LDAP, or macOS's
+/// directory, which /etc/passwd doesn't list).
+#[cfg(all(unix, not(target_os = "android")))]
+fn account_name() -> Option<String> {
+    // SAFETY: a plain C struct, for which zeroes are valid.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    let mut buf = vec![0u8; 1024];
+    loop {
+        // SAFETY: the record and buffer outlive the call, which writes
+        // only into them.
+        let r = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut out) };
+        if r == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 4, 0);
+            continue;
+        }
+        if r != 0 || out.is_null() {
+            return None;
+        }
+        break;
+    }
+    // SAFETY: the record's strings are NUL-terminated, in `buf`.
+    let text = |p: *const libc::c_char| (!p.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
+    // The comment's first part is the full name ("Ana Ruiz,Room 2,...").
+    let full = text(pw.pw_gecos).map(|g| g.split(',').next().unwrap_or("").trim().to_string()).filter(|g| !g.is_empty());
+    full.or_else(|| text(pw.pw_name).filter(|n| !n.is_empty()))
 }
 
 #[cfg(test)]

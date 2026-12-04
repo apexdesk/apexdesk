@@ -58,7 +58,7 @@ impl SheetView {
             ui.close();
         }
         ui.separator();
-        if ui.add(egui::Button::new(format!("{}…", tr("paste.special"))).shortcut_text("Ctrl+Shift+V")).clicked() {
+        if ui.add(egui::Button::new(format!("{}…", tr("paste.special"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Shift+V"))).clicked() {
             self.dialog = Some(Dialog::PasteSpecial(PasteSpecial::default()));
             ui.close();
         }
@@ -163,7 +163,7 @@ impl SheetView {
             }
         }
         ui.separator();
-        if ui.add(egui::Button::new(format!("{}…", tr("numfmt.more"))).shortcut_text("Ctrl+1")).clicked() {
+        if ui.add(egui::Button::new(format!("{}…", tr("numfmt.more"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+1"))).clicked() {
             self.open_format_dialog(0);
             ui.close();
         }
@@ -244,7 +244,7 @@ impl SheetView {
             self.insert_cols(true);
             ui.close();
         }
-        if ui.add(egui::Button::new(format!("{}…", tr("cells.insert_cells"))).shortcut_text("Ctrl+Shift++")).clicked() {
+        if ui.add(egui::Button::new(format!("{}…", tr("cells.insert_cells"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+Shift++"))).clicked() {
             self.dialog = Some(Dialog::Cells { delete: false, choice: 1 });
             ui.close();
         }
@@ -264,7 +264,7 @@ impl SheetView {
             self.delete_cols();
             ui.close();
         }
-        if ui.add(egui::Button::new(format!("{}…", tr("cells.delete_cells"))).shortcut_text("Ctrl+-")).clicked() {
+        if ui.add(egui::Button::new(format!("{}…", tr("cells.delete_cells"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+-"))).clicked() {
             self.dialog = Some(Dialog::Cells { delete: true, choice: 1 });
             ui.close();
         }
@@ -301,7 +301,7 @@ impl SheetView {
             ui.close();
         }
         ui.separator();
-        if ui.add(egui::Button::new(format!("{}…", tr("format.cells"))).shortcut_text("Ctrl+1")).clicked() {
+        if ui.add(egui::Button::new(format!("{}…", tr("format.cells"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+1"))).clicked() {
             self.open_format_dialog(0);
             ui.close();
         }
@@ -355,15 +355,15 @@ impl SheetView {
             self.image_context_menu(ui);
             return;
         }
-        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text("Ctrl+X")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+X"))).clicked() {
             self.copy(ui.ctx(), true);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text("Ctrl+C")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+C"))).clicked() {
             self.copy(ui.ctx(), false);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("edit.paste")).shortcut_text("Ctrl+V")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.paste")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+V"))).clicked() {
             self.request_paste(ui.ctx());
             ui.close();
         }
@@ -476,7 +476,7 @@ impl SheetView {
                     self.merge_cmd(0, false);
                     ui.close();
                 }
-                if ui.add(egui::Button::new(format!("{}…", tr("format.cells"))).shortcut_text("Ctrl+1")).clicked() {
+                if ui.add(egui::Button::new(format!("{}…", tr("format.cells"))).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+1"))).clicked() {
                     self.open_format_dialog(0);
                     ui.close();
                 }

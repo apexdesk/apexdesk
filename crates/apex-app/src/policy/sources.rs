@@ -216,6 +216,28 @@ pub(crate) mod registry {
         fn RegCloseKey(key: isize) -> i32;
     }
 
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, len: u32) -> u32;
+    }
+
+    /// `%NAME%`s in a REG_EXPAND_SZ value, replaced by their values.
+    fn expand(s: &str) -> String {
+        let src = wide(s);
+        let mut buf = vec![0u16; s.len() + 256];
+        loop {
+            // SAFETY: `src` is NUL-terminated and `buf` as long as passed.
+            let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+            if n == 0 {
+                return s.to_string();
+            }
+            if n <= buf.len() {
+                return String::from_utf16_lossy(&buf[..n - 1]);
+            }
+            buf.resize(n, 0);
+        }
+    }
+
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -230,23 +252,33 @@ pub(crate) mod registry {
         }
         let mut name = vec![0u16; 16384];
         let mut data = vec![0u8; 65536];
-        for index in 0.. {
+        let mut index = 0;
+        loop {
             let (mut name_len, mut data_len, mut kind) = (name.len() as u32, data.len() as u32, 0u32);
             // SAFETY: the buffers are as long as the lengths passed.
             let r = unsafe { RegEnumValueW(key, index, name.as_mut_ptr(), &mut name_len, std::ptr::null_mut(), &mut kind, data.as_mut_ptr(), &mut data_len) };
-            if r == 259 {
-                break;
-            }
-            if r != 0 {
+            // ERROR_MORE_DATA: a longer value; the same one again with
+            // larger buffers.
+            if r == 234 && data.len() < 1 << 26 {
+                let want = (data_len as usize).max(data.len() * 2);
+                data.resize(want, 0);
+                name.resize(name.len() * 2, 0);
                 continue;
             }
+            // ERROR_NO_MORE_ITEMS ends the list; another error stops it.
+            if r != 0 {
+                break;
+            }
+            index += 1;
             let n = String::from_utf16_lossy(&name[..name_len as usize]);
             let d = &data[..data_len as usize];
             let texts = match kind {
                 REG_DWORD if d.len() >= 4 => vec![u32::from_le_bytes([d[0], d[1], d[2], d[3]]).to_string()],
                 REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => {
                     let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-                    String::from_utf16_lossy(&units).split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect()
+                    let all = String::from_utf16_lossy(&units);
+                    let texts = all.split('\0').filter(|s| !s.is_empty());
+                    if kind == REG_EXPAND_SZ { texts.map(expand).collect() } else { texts.map(str::to_string).collect() }
                 }
                 _ => continue,
             };

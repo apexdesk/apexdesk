@@ -137,9 +137,14 @@ mod platform {
     }
 
     pub fn reveal(path: &Path) {
-        let mut arg = std::ffi::OsString::from("/select,");
+        use std::os::windows::process::CommandExt;
+        // Explorer reads its own command line: the path is quoted inside
+        // the option (Rust would quote the whole option, which it doesn't
+        // take). Paths can't hold quotes.
+        let mut arg = std::ffi::OsString::from("/select,\"");
         arg.push(path.as_os_str());
-        let _ = std::process::Command::new(apex_io::safe_path::windows_program("explorer.exe")).arg(arg).spawn();
+        arg.push("\"");
+        let _ = std::process::Command::new(apex_io::safe_path::windows_program("explorer.exe")).raw_arg(arg).spawn();
     }
 }
 
@@ -156,6 +161,7 @@ mod platform {
         (out.status.success() && !id.is_empty() && id != "undefined").then_some(id)
     }
 
+    /// `open` hands the mail program only the files: it takes no subject.
     pub fn compose(files: &[PathBuf], _subject: &str) -> Result<(), String> {
         let id = mail_app().unwrap_or_else(|| "com.apple.mail".into());
         // A browser handles mailto for web mail: it can't take files.

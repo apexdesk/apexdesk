@@ -1201,6 +1201,8 @@ pub fn menu_item_keys(ui: &mut egui::Ui, icon: Icon, label: &str, keys: &str) ->
 /// [`menu_item_keys`] for one of several modes: the one in use (`on`)
 /// shows chosen.
 pub fn menu_item_on(ui: &mut egui::Ui, icon: Icon, label: &str, keys: &str, on: bool) -> Response {
+    // As this system writes it (⌘ on macOS).
+    let keys = &crate::app::customize::shown_keys(ui.ctx(), keys);
     let hover = if keys.is_empty() { String::new() } else { format!("{label} ({keys})") };
     let forced = register_on(ui, label, &hover, Some(icon), false, on);
     let mut resp = menu_row(ui, Some(icon), label, keys, on);

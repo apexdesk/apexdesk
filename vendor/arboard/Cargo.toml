@@ -142,6 +142,7 @@ version = "0.3.0"
 features = [
     "std",
     "NSArray",
+    "NSData",
     "NSString",
     "NSEnumerator",
     "NSGeometry",
