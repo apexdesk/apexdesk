@@ -142,8 +142,10 @@ pub(super) fn read_mode_event(e: &egui::Event) -> bool {
 
 impl DocView {
     /// Read mode and focus hide the toolstrip, tabs and status bar.
+    /// Never in the code view: it shows neither read mode's bar nor takes
+    /// its Esc, and the window would be left with no way out.
     pub fn immersive(&self) -> bool {
-        matches!(self.views.mode, ViewMode::Read | ViewMode::Focus)
+        !self.md_source() && matches!(self.views.mode, ViewMode::Read | ViewMode::Focus)
     }
 
     /// The toolstrip tab the view asks for, once.
@@ -153,7 +155,8 @@ impl DocView {
 
     pub(super) fn set_view(&mut self, mode: ViewMode) {
         let old = self.views.mode;
-        if old == mode {
+        // The code view has no pages to read or focus on (see `immersive`).
+        if old == mode || self.md_source() && matches!(mode, ViewMode::Read | ViewMode::Focus) {
             return;
         }
         self.views.mode = mode;
@@ -365,10 +368,14 @@ impl DocView {
                 (ViewMode::Draft, Icon::Draft, "view.draft", "view.draft_tip"),
                 (ViewMode::Focus, Icon::Focus, "view.focus", "view.focus_tip"),
             ] {
-                // A view of the pages leaves the Markdown source.
-                if toolstrip::large(ui, icon, tr(key), tr(tip), a, m == mode && !self.md_source()).clicked() {
+                // A view of the pages leaves the Markdown source; a source
+                // code file has no pages to show.
+                let resp = ui.add_enabled_ui(!self.code_only(), |ui| toolstrip::large(ui, icon, tr(key), tr(tip), a, m == mode && !self.md_source())).inner;
+                if resp.clicked() {
                     self.leave_md_source();
-                    self.set_view(mode);
+                    if !self.md_source() {
+                        self.set_view(mode);
+                    }
                 }
             }
         });

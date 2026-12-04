@@ -981,6 +981,24 @@ mod tests {
         let _ = apex_fs::remove_dir_all(&dir);
     }
 
+    /// Read mode and focus hide the ribbon and tabs, and the code view
+    /// shows neither read mode's bar nor takes its Esc: a source code file
+    /// never goes into them, or the window has no way out.
+    #[test]
+    fn source_code_never_goes_immersive() {
+        let dir = temp_dir("html");
+        let path = dir.join("a.html");
+        apex_fs::write(&path, "<!DOCTYPE html><p>Hola</p>\n").unwrap();
+        let mut v = open_file(&path, apex_io::Encoding::Utf8);
+        assert!(v.code_only());
+        for mode in [ViewMode::Read, ViewMode::Focus] {
+            v.leave_md_source();
+            v.set_view(mode);
+            assert!(v.md_source() && !v.immersive(), "{mode:?}");
+        }
+        let _ = apex_fs::remove_dir_all(&dir);
+    }
+
     /// Each line number painted beside the code is on the row its line
     /// starts at, with emoji, CJK, tabs and empty lines, at any scale.
     #[test]
