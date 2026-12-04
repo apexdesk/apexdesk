@@ -398,6 +398,11 @@ pub struct SheetView {
     edit: Option<Edit>,
     /// Put the caret at the end of the editor on the next frame.
     caret_to_end: bool,
+    /// The cell the input method was last placed at (a composition
+    /// started there ends when the cursor moves).
+    ime_at: Option<(usize, CellRef)>,
+    /// An input method is composing in the editor (its keys are its own).
+    ime_composing: bool,
     drag: Drag,
     /// Last internal copy: the TSV text and the cells with formulas.
     clip: Option<(String, Clip, Option<usize>, bool)>,
@@ -537,6 +542,8 @@ impl SheetView {
             edit_runs: None,
             edit: None,
             caret_to_end: false,
+            ime_at: None,
+            ime_composing: false,
             drag: Drag::None,
             clip: None,
             clip_pane: false,
@@ -726,6 +733,7 @@ impl SheetView {
             }
         }
         self.edit = Some(Edit { origin, typed });
+        self.ime_composing = false;
         self.caret_to_end = true;
         let id = if origin == EditOrigin::Cell { self.cell_edit_id() } else { self.bar_id() };
         ctx.memory_mut(|m| m.request_focus(id));
@@ -844,6 +852,24 @@ impl SheetView {
         let Some(edit) = self.edit else { return };
         let focused = ui.memory(|m| m.has_focus(self.bar_id()) || m.has_focus(self.cell_edit_id()));
         if !focused {
+            self.ime_composing = false;
+            return;
+        }
+        // While an input method composes, Enter, Escape, Backspace, Tab
+        // and the arrows are its own (to pick, cancel, edit the
+        // composition), not the editor's.
+        let was = self.ime_composing;
+        ui.input(|i| {
+            for e in &i.events {
+                match e {
+                    Event::Ime(egui::ImeEvent::Preedit { text, .. }) => self.ime_composing = !text.is_empty(),
+                    // (A click ends it too: some systems say nothing then.)
+                    Event::Ime(egui::ImeEvent::Commit(_)) | Event::PointerButton { pressed: true, .. } => self.ime_composing = false,
+                    _ => {}
+                }
+            }
+        });
+        if was || self.ime_composing {
             return;
         }
         let consume = |k: Key, m: Modifiers| ui.input_mut(|i| i.consume_key(m, k));
@@ -1483,7 +1509,13 @@ impl SheetView {
         }
 
         self.pointer(ui, &resp, &g, rect);
-        if !self.notes_busy() && self.print.setup.is_none() && ui.memory(|m| m.allows_interaction(ui.layer_id())) && (resp.has_focus() || (self.paste_expected && ui.memory(|m| m.focused().is_none_or(|f| f == id)))) {
+        let keys = !self.notes_busy() && self.print.setup.is_none() && ui.memory(|m| m.allows_interaction(ui.layer_id()));
+        if keys && resp.has_focus() {
+            self.ime_on_grid(ui, &g);
+        } else {
+            self.ime_at = None;
+        }
+        if keys && (resp.has_focus() || (self.paste_expected && ui.memory(|m| m.focused().is_none_or(|f| f == id)))) {
             self.keyboard(ui, &g);
         }
         // Wheel scrolling and ctrl+wheel zoom.
@@ -1789,6 +1821,7 @@ impl SheetView {
         }
         let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
         let mut started_typing = false;
+        let mut composing = false;
         for ev in events {
             match ev {
                 // Ctrl+Shift+C copies formatting (the format painter).
@@ -1815,14 +1848,52 @@ impl SheetView {
                     started_typing = true;
                     self.begin_edit(ui.ctx(), EditOrigin::Cell, true, Some(t));
                 }
+                // An input method composing (Chinese, Japanese...) opens
+                // the editor empty: the editor shows the composition, as
+                // it does once open.
+                Event::Ime(egui::ImeEvent::Preedit { text, .. }) if !started_typing && !text.is_empty() => {
+                    started_typing = true;
+                    composing = true;
+                    self.begin_edit(ui.ctx(), EditOrigin::Cell, true, Some(String::new()));
+                    self.ime_composing = self.edit.is_some();
+                }
+                // Committed at once (no composition shown first): that is
+                // the text typed.
+                Event::Ime(egui::ImeEvent::Commit(t)) if !started_typing && !t.is_empty() => {
+                    started_typing = true;
+                    self.begin_edit(ui.ctx(), EditOrigin::Cell, true, Some(t));
+                }
                 Event::Key { key, pressed: true, modifiers: m, .. } if !started_typing => self.key(ui, key, m, g),
                 _ => {}
             }
         }
-        if started_typing {
+        if started_typing && !composing {
             // Keep the typed text from reaching the editor twice.
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)))));
+        } else if started_typing {
+            // The composition (and what it commits) goes on in the editor.
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_))));
         }
+    }
+
+    /// With the cells focused and no editor open, the input method still
+    /// has to be on (and placed at the cursor cell): typing in Chinese or
+    /// Japanese starts a composition there, not a Latin letter. A text
+    /// field shown later this frame with the focus takes it over.
+    fn ime_on_grid(&mut self, ui: &egui::Ui, g: &Geo) {
+        // (Not on Android: asking for it there opens the soft keyboard on
+        // every tap on a cell.)
+        if cfg!(target_os = "android") || self.edit.is_some() || self.wb.read_only || self.wb.cell_locked(self.sheet, self.cursor) {
+            self.ime_at = None;
+            return;
+        }
+        let at = (self.sheet, self.cursor);
+        // The cursor moved: a composition started at the old cell ends.
+        let interrupt = self.ime_at.is_some_and(|a| a != at);
+        self.ime_at = Some(at);
+        let r = g.cell_rect(self.sh(), self.cursor);
+        let caret = Rect::from_min_size(r.min, vec2(1.0, r.height().max(1.0)));
+        ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: r, cursor_rect: caret, should_interrupt_composition: interrupt }));
     }
 
     fn key(&mut self, ui: &egui::Ui, key: Key, m: Modifiers, _g: &Geo) {
@@ -3012,6 +3083,57 @@ mod tests {
         for (what, secs) in big_sheet_times(1_000_000) {
             eprintln!("{what}: {secs:.3} s");
         }
+    }
+
+    /// Runs a frame of the sheet with `events`; returns what it asks of
+    /// the input method.
+    fn ime_frame(v: &mut SheetView, ctx: &egui::Context, events: Vec<Event>) -> Option<egui::output::IMEOutput> {
+        let mut shell = Shell { cmd: None, show_formula_bar: true, file_name: "ime".into(), fullscreen: false, dark: None, others: Vec::new(), books: Vec::new(), side: None, recording: None };
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| v.ui(ui, &mut shell));
+        out.textures_delta.clear();
+        out.platform_output.ime
+    }
+
+    // Typing in Chinese on a selected cell (no editor open) composes in
+    // the cell from the first key: no Latin letter is left in it (#26).
+    #[test]
+    fn input_method_composes_in_a_selected_cell() {
+        let mut wb = Workbook::empty();
+        wb.sheets.push(Sheet::new("Data"));
+        let mut v = SheetView::new(wb);
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        ime_frame(&mut v, &ctx, Vec::new());
+        let ime = ime_frame(&mut v, &ctx, Vec::new());
+        assert!(ime.is_some(), "the cells focused, the input method is off");
+        assert!(v.edit.is_none());
+        let pre = |t: &str| Event::Ime(egui::ImeEvent::Preedit { text: t.into(), active_range_chars: None });
+        ime_frame(&mut v, &ctx, vec![pre("c")]);
+        assert!(v.edit.is_some(), "a composition doesn't open the editor");
+        ime_frame(&mut v, &ctx, vec![pre("ce")]);
+        assert!(ime_frame(&mut v, &ctx, vec![pre("ceshi")]).is_some());
+        ime_frame(&mut v, &ctx, vec![pre(""), Event::Ime(egui::ImeEvent::Commit("测试".into()))]);
+        assert_eq!(v.buf, "测试");
+        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        ime_frame(&mut v, &ctx, vec![enter(true), enter(false)]);
+        assert!(v.edit.is_none());
+        assert_eq!(v.wb.edit_text(0, CellRef::new(0, 0)), "测试");
+        // Committed at once (no composition shown), in the next cell.
+        assert_eq!(v.cursor, CellRef::new(1, 0));
+        let ime = ime_frame(&mut v, &ctx, Vec::new()).expect("the input method on");
+        assert!(!ime.should_interrupt_composition);
+        // The cursor moved: what the input method had at the old cell ends.
+        v.select(CellRef::new(1, 0), false);
+        let ime = ime_frame(&mut v, &ctx, Vec::new()).expect("the input method on");
+        assert!(!ime.should_interrupt_composition);
+        v.select(CellRef::new(3, 2), false);
+        let ime = ime_frame(&mut v, &ctx, Vec::new()).expect("the input method on");
+        assert!(ime.should_interrupt_composition, "a composition at the old cell goes on");
+        v.select(CellRef::new(1, 0), false);
+        ime_frame(&mut v, &ctx, vec![pre(""), Event::Ime(egui::ImeEvent::Commit("你好".into()))]);
+        ime_frame(&mut v, &ctx, vec![enter(true), enter(false)]);
+        assert_eq!(v.wb.edit_text(0, CellRef::new(1, 0)), "你好");
     }
 
     // A formula still being written (AutoSum's `=SUM(`) stays in the

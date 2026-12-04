@@ -296,7 +296,11 @@ pub struct DocView {
     /// Selected text being dragged (see `text_drag`).
     text_drag: Option<text_drag::TextDrag>,
     scroll_to_caret: bool,
-    preedit: String,
+    /// What an input method is composing at the caret.
+    preedit: crate::vtext::Preedit,
+    /// A composition was dropped (a click, the focus gone): the input
+    /// method is told so on the next frame it is placed.
+    ime_interrupt: bool,
     clip: Option<(String, Vec<Paragraph>, Arc<apex_doc::Origin>)>,
     paste_expected: bool,
     /// The requested paste drops formatting.
@@ -473,7 +477,8 @@ impl DocView {
             dragging: false,
             text_drag: None,
             scroll_to_caret: false,
-            preedit: String::new(),
+            preedit: Default::default(),
+            ime_interrupt: false,
             clip: None,
             paste_expected: false,
             paste_plain: false,
@@ -2623,6 +2628,11 @@ impl DocView {
                 let icon = self.shape_cursor(h - rect.min.to_vec2()).or_else(|| self.picture_cursor(h - rect.min.to_vec2()));
                 ui.ctx().set_cursor_icon(if self.brush.is_some() { egui::CursorIcon::Copy } else { icon.unwrap_or(egui::CursorIcon::Text) });
             }
+            // A click on the page ends a composition (without typing it).
+            if !self.preedit.is_empty() && resp.hovered() && ui.input(|i| i.pointer.any_pressed()) {
+                self.preedit.clear();
+                self.ime_interrupt = true;
+            }
             self.mouse(ui, &resp, rect.min);
             self.hover_link = None;
             if let Some(h) = resp.hover_pos()
@@ -2651,6 +2661,11 @@ impl DocView {
             self.poll_clipboard_picture();
             // Nothing under an open dialog takes keys.
             let focused = resp.has_focus() && ui.memory(|m| m.allows_interaction(ui.layer_id()));
+            // The focus gone elsewhere drops a composition too.
+            if !focused && !self.preedit.is_empty() {
+                self.preedit.clear();
+                self.ime_interrupt = true;
+            }
             if active && ui.memory(|m| m.allows_interaction(ui.layer_id())) {
                 self.brush_escape(ui);
                 // A pen picked from a menu (its color, its weight) leaves
@@ -2697,6 +2712,9 @@ impl DocView {
                 ui.output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: screen_caret, cursor_rect: screen_caret, should_interrupt_composition: false });
                 });
+                if std::mem::take(&mut self.ime_interrupt) {
+                    ui.output_mut(|o| o.ime.iter_mut().for_each(|ime| ime.should_interrupt_composition = true));
+                }
             }
         });
         ui.spacing_mut().scroll = normal;
@@ -2885,14 +2903,15 @@ impl DocView {
                         self.check_task_prompt(&t);
                     }
                 }
-                Event::Ime(egui::ImeEvent::Preedit { text, .. }) => self.preedit = text,
                 Event::Ime(egui::ImeEvent::Commit(t)) => {
                     self.preedit.clear();
                     if !t.is_empty() {
                         self.insert(&t);
                     }
                 }
-                Event::Ime(_) => {}
+                Event::Ime(_) => {
+                    self.preedit.follow(&ev);
+                }
                 // Ctrl+Shift+C copies formatting (the format painter).
                 Event::Copy if mods.shift => self.start_brush(false),
                 Event::Copy => self.copy(ui.ctx(), false),
@@ -3244,12 +3263,9 @@ impl DocView {
         if focused && self.selected_picture().is_none() && self.selected_shape().is_none() {
             let caret = self.caret_rect(self.sel.cursor).translate(off);
             if !self.preedit.is_empty() {
-                let font = egui::FontId::proportional(caret.height().max(caret.width()) * 0.8);
-                let g = p.layout_no_wrap(self.preedit.clone(), font, Paper::TEXT);
-                let r = Rect::from_min_size(caret.min, g.size());
-                p.rect_filled(r, 0.0, Paper::BG);
-                p.galley(caret.min, g, Paper::TEXT);
-                p.hline(r.x_range(), r.max.y, Stroke::new(1.0, Paper::TEXT));
+                // Down the line on a vertical page (the caret lies across it).
+                let vertical = caret.width() > caret.height();
+                crate::vtext::paint_preedit(p, caret, caret.height().max(caret.width()) * 0.8, &self.preedit, vertical, Paper::TEXT, Paper::BG);
             } else {
                 let t = ui.input(|i| i.time);
                 let blink = (t * 1.6).fract() < 0.6 || self.dragging;

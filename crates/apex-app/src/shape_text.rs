@@ -301,6 +301,11 @@ pub struct RichEdit {
     /// The text as last laid out, for the mouse, and its scale.
     boxes: Vec<ParaBox>,
     scale: f32,
+    /// What an input method is composing at the caret (typed over the
+    /// selection when committed).
+    pub preedit: crate::vtext::Preedit,
+    /// A click ended a composition: the input method is told so.
+    ime_interrupt: bool,
 }
 
 /// What `paste` takes back as formatted text.
@@ -700,9 +705,18 @@ impl RichEdit {
         let events = ctx.input(|i| i.filtered_events(&egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         let mut escape = false;
         for ev in events {
+            if self.preedit.follow(&ev) {
+                if let Event::Ime(egui::ImeEvent::Commit(t)) = &ev
+                    && !t.is_empty()
+                {
+                    self.type_text(paras, t);
+                }
+                continue;
+            }
             match ev {
+                // The keys of a composition are the input method's.
+                Event::Key { .. } if !self.preedit.is_empty() => {}
                 Event::Text(t) if !t.is_empty() && t != "\n" && t != "\r" => self.type_text(paras, &t),
-                Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty() => self.type_text(paras, &t),
                 Event::Paste(t) => self.paste(ctx, paras, &t),
                 Event::Copy => self.copy(ctx, paras),
                 Event::Cut => {
@@ -730,6 +744,11 @@ impl RichEdit {
         });
         let Some(q) = at else { return };
         if pressed && resp.hovered() {
+            // A click ends a composition (without typing it).
+            if !self.preedit.is_empty() {
+                self.preedit = Default::default();
+                self.ime_interrupt = true;
+            }
             let hit = self.at_pos(paras, q);
             let (a, b) = self.sorted();
             if clicks == 1 && !shift && a != b && hit >= a && hit < b {
@@ -872,6 +891,7 @@ pub fn editor(ui: &mut egui::Ui, id: egui::Id, rect: Rect, shape: &mut apex_doc:
         e.clamp(&shape.text);
         e.boxes = crate::shapes::place_text(ui.painter(), shape, area, scale);
         paint(ui, shape, e);
+        e.ime_interrupt = false;
         resp
     });
     let resp = out.inner;
@@ -887,20 +907,20 @@ fn menu(ui: &mut egui::Ui, paras: &mut Vec<ShapePara>, e: &mut RichEdit) {
     use crate::i18n::tr;
     let ctx = ui.ctx().clone();
     let has = e.has_selection();
-    if ui.add_enabled(has, egui::Button::new(tr("edit.cut")).shortcut_text("Ctrl+X")).clicked() {
+    if ui.add_enabled(has, egui::Button::new(tr("edit.cut")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+X"))).clicked() {
         e.copy(&ctx, paras);
         e.delete_selection(paras);
         ui.close();
     }
-    if ui.add_enabled(has, egui::Button::new(tr("edit.copy")).shortcut_text("Ctrl+C")).clicked() {
+    if ui.add_enabled(has, egui::Button::new(tr("edit.copy")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+C"))).clicked() {
         e.copy(&ctx, paras);
         ui.close();
     }
-    if ui.add(egui::Button::new(tr("edit.paste")).shortcut_text("Ctrl+V")).clicked() {
+    if ui.add(egui::Button::new(tr("edit.paste")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+V"))).clicked() {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         ui.close();
     }
-    if ui.add(egui::Button::new(tr("edit.select_all")).shortcut_text("Ctrl+A")).clicked() {
+    if ui.add(egui::Button::new(tr("edit.select_all")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+A"))).clicked() {
         e.select_all(paras);
         ui.close();
     }
@@ -975,16 +995,22 @@ fn paint(ui: &egui::Ui, shape: &apex_doc::Shape, e: &RichEdit) {
     }
     let time = ui.input(|i| i.time);
     let blink = (time * 2.0).fract() < 0.6;
-    if !e.has_selection()
-        && let Some(r) = e.caret_rect(paras, e.cursor)
-    {
+    let Some(r) = e.caret_rect(paras, e.cursor) else { return };
+    let color = crate::theme::rgb(e.format_now(paras).color.unwrap_or_else(|| shape.auto_text_color()));
+    if !e.preedit.is_empty() {
+        // The composition at the caret, on a patch that hides what's under.
+        let bg = if color.r() as u32 + color.g() as u32 + color.b() as u32 > 600 { Color32::BLACK } else { Color32::WHITE };
+        crate::vtext::paint_preedit(p, r, r.height() * 0.8, &e.preedit, false, color, bg);
+    } else if !e.has_selection() {
         if blink {
-            let color = crate::theme::rgb(e.format_now(paras).color.unwrap_or_else(|| shape.auto_text_color()));
-            p.vline(r.min.x.round() + 0.5, r.y_range(), Stroke::new(1.5, if color == Color32::WHITE { Color32::WHITE } else { color }));
+            p.vline(r.min.x.round() + 0.5, r.y_range(), Stroke::new(1.5, color));
         }
-        ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: r, cursor_rect: r, should_interrupt_composition: false }));
         ui.ctx().request_repaint_after(web_time::Duration::from_millis(400));
     }
+    // The input method stays on with a selection too: what it commits
+    // replaces the selection.
+    let interrupt = e.ime_interrupt;
+    ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: r, cursor_rect: r, should_interrupt_composition: interrupt }));
 }
 
 #[cfg(test)]

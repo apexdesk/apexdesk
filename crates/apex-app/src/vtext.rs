@@ -200,6 +200,9 @@ pub fn editor(ui: &mut egui::Ui, id: egui::Id, area: Rect, shape: &Shape, text: 
     let cw = angle > 0.0;
     let state_id = id.with("vcaret");
     let mut c: Caret = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    let pre_id = id.with("vpreedit");
+    let mut pre: Preedit = ui.data(|d| d.get_temp(pre_id)).unwrap_or_default();
+    let mut interrupt = false;
     let resp = ui.interact(area, id.with("varea"), egui::Sense::click_and_drag());
     if *fresh {
         resp.request_focus();
@@ -215,8 +218,19 @@ pub fn editor(ui: &mut egui::Ui, id: egui::Id, area: Rect, shape: &Shape, text: 
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         let events = ui.input(|i| i.events.clone());
         for ev in events {
+            if pre.follow(&ev) {
+                if let egui::Event::Ime(egui::ImeEvent::Commit(t)) = &ev
+                    && !t.is_empty()
+                {
+                    insert(text, &mut c, t);
+                    galley = layout(text);
+                }
+                continue;
+            }
             match ev {
-                egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) if !t.chars().all(char::is_control) => insert(text, &mut c, &t),
+                // The keys of a composition are the input method's.
+                egui::Event::Key { .. } if !pre.is_empty() => {}
+                egui::Event::Text(t) if !t.chars().all(char::is_control) => insert(text, &mut c, &t),
                 egui::Event::Paste(t) => insert(text, &mut c, &t.replace("\r\n", "\n")),
                 egui::Event::Copy | egui::Event::Cut => {
                     let (a, b) = c.range();
@@ -237,6 +251,11 @@ pub fn editor(ui: &mut egui::Ui, id: egui::Id, area: Rect, shape: &Shape, text: 
         }
     }
     if let Some(q) = resp.interact_pointer_pos() {
+        // A click ends a composition (without typing it).
+        if !pre.is_empty() {
+            pre = Preedit::default();
+            interrupt = true;
+        }
         let at = galley.cursor_from_pos(to_galley(origin, angle, q)).index.0;
         c.cursor = at;
         if resp.clicked() {
@@ -267,13 +286,107 @@ pub fn editor(ui: &mut egui::Ui, id: egui::Id, area: Rect, shape: &Shape, text: 
     let r = galley.pos_from_cursor(CCursor::new(c.cursor));
     let (p0, p1) = (to_screen(origin, angle, r.min.to_vec2()), to_screen(origin, angle, vec2(r.min.x, r.max.y)));
     if resp.has_focus() {
-        p.line_segment([p0, p1], Stroke::new(1.5, Color32::BLACK));
         let caret = Rect::from_two_pos(p0, p1).expand(1.0);
-        ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: caret, cursor_rect: caret, should_interrupt_composition: false }));
+        if pre.is_empty() {
+            p.line_segment([p0, p1], Stroke::new(1.5, Color32::BLACK));
+        } else {
+            // The composition at the caret: down the column in clockwise
+            // text, across elsewhere.
+            let size = (r.height() * 0.8).max(6.0);
+            paint_preedit(&p, Rect::from_two_pos(p0, p1), size, &pre, cw, Color32::BLACK, Color32::WHITE);
+        }
+        ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: caret, cursor_rect: caret, should_interrupt_composition: interrupt }));
+    } else {
+        pre = Preedit::default();
     }
-    ui.data_mut(|d| d.insert_temp(state_id, c));
+    ui.data_mut(|d| {
+        d.insert_temp(state_id, c);
+        d.insert_temp(pre_id, pre);
+    });
     let clicked_away = ui.input(|i| i.pointer.any_pressed()) && !resp.hovered() && !resp.has_focus();
     done || clicked_away || (resp.lost_focus() && !*fresh)
+}
+
+// --- an input method's composition ---------------------------------------------------
+
+/// What an input method is composing, not yet typed: its text and the
+/// part being converted (characters).
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Preedit {
+    pub text: String,
+    pub active: Option<std::ops::Range<usize>>,
+}
+
+impl Preedit {
+    /// Follows an input method event: true when it was one.
+    pub fn follow(&mut self, ev: &egui::Event) -> bool {
+        match ev {
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, active_range_chars }) => {
+                self.text.clone_from(text);
+                self.active = active_range_chars.clone();
+                true
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                *self = Preedit::default();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Preedit::default();
+    }
+}
+
+/// Paints composition `pre` at the caret `caret` (a screen box): on a
+/// patch of `bg`, `size` points high, underlined, the part being
+/// converted more strongly. `vertical`: one character under the other
+/// from the caret down, the line beside them.
+pub fn paint_preedit(p: &Painter, caret: Rect, size: f32, pre: &Preedit, vertical: bool, ink: Color32, bg: Color32) -> Rect {
+    if pre.text.is_empty() {
+        return Rect::NOTHING;
+    }
+    let font = egui::FontId::proportional(size.max(4.0));
+    let (thin, thick) = (Stroke::new(1.0, ink), Stroke::new(2.0, ink));
+    if vertical {
+        let text = apex_doc::to_vertical(&pre.text).into_owned();
+        let gs: Vec<Arc<Galley>> = text.chars().map(|c| p.layout_no_wrap(c.to_string(), font.clone(), ink)).collect();
+        let w = gs.iter().map(|g| g.size().x).fold(0.0, f32::max);
+        let h: f32 = gs.iter().map(|g| g.size().y).sum();
+        let cx = caret.center().x;
+        let r = Rect::from_min_size(pos2(cx - w / 2.0, caret.min.y), vec2(w, h));
+        p.rect_filled(r, 0.0, bg);
+        let x = r.max.x + 1.5;
+        p.vline(x, r.y_range(), thin);
+        let mut y = r.min.y;
+        for (i, g) in gs.into_iter().enumerate() {
+            let gh = g.size().y;
+            if pre.active.as_ref().is_some_and(|a| a.contains(&i)) {
+                p.vline(x, y..=y + gh, thick);
+            }
+            p.galley(pos2(cx - g.size().x / 2.0, y), g, ink);
+            y += gh;
+        }
+        r
+    } else {
+        let g = p.layout_no_wrap(pre.text.clone(), font, ink);
+        let r = Rect::from_min_size(caret.min, g.size());
+        p.rect_filled(r, 0.0, bg);
+        let y = r.max.y;
+        p.hline(r.x_range(), y, thin);
+        if let Some(a) = pre.active.as_ref().filter(|a| a.start < a.end) {
+            let x0 = g.pos_from_cursor(CCursor::new(a.start)).min.x;
+            let x1 = g.pos_from_cursor(CCursor::new(a.end)).min.x;
+            p.hline(r.min.x + x0..=r.min.x + x1, y, thick);
+        }
+        p.galley(caret.min, g, ink);
+        r
+    }
 }
 
 #[cfg(test)]

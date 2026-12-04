@@ -126,6 +126,9 @@ pub struct SlidesView {
     brush_serial: u64,
     /// Where the canvas showed the slide last.
     canvas_xf: Option<render::Xf>,
+    /// The object the input method was last placed at, typing or not (a
+    /// composition there ends when another is selected).
+    ime_obj: Option<u32>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -187,6 +190,7 @@ impl SlidesView {
             brush: None,
             brush_serial: 0,
             canvas_xf: None,
+            ime_obj: None,
         }
     }
 
@@ -592,6 +596,18 @@ impl SlidesView {
                         self.type_text(&t);
                     }
                 }
+                // So does an input method: its composition shows at the
+                // caret, what it commits is typed.
+                egui::Event::Ime(ref ime) if self.sel.len() == 1 && !self.read_only && self.typing.is_none() => {
+                    let starts = matches!(ime, egui::ImeEvent::Preedit { text: t, .. } | egui::ImeEvent::Commit(t) if !t.is_empty());
+                    if starts {
+                        self.start_typing(self.sel[0]);
+                    }
+                    if self.typing.is_some() {
+                        self.typing_ime(&e);
+                    }
+                }
+                egui::Event::Ime(_) if self.typing.is_some() => self.typing_ime(&e),
                 egui::Event::Paste(s) => {
                     if Self::clip_is_ours(&s) {
                         self.paste_objects();

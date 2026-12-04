@@ -882,11 +882,11 @@ impl DocView {
         if let Some(o) = b.shape.shape.picture.as_ref().and_then(|p| p.object.clone()) {
             self.object_menu(ui, &o);
         }
-        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text("Ctrl+X")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+X"))).clicked() {
             self.copy(ui.ctx(), true);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text("Ctrl+C")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+C"))).clicked() {
             self.copy(ui.ctx(), false);
             ui.close();
         }
@@ -1136,6 +1136,35 @@ mod tests {
         drag(&mut v, pos2(400.0, 375.0), pos2(450.0, 415.0));
         let moved = v.selected_shape().expect("still selected").rect;
         assert!((moved.min - (r.min + vec2(50.0, 40.0))).length() < 2.0, "{moved:?}");
+    }
+
+    /// An input method in a text box, with text selected: it stays on,
+    /// the composition shows, and the commit replaces the selection.
+    #[test]
+    fn text_boxes_take_an_input_method_over_a_selection() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut v = DocView::embedded(Document::from_paragraphs(vec![Paragraph::new("Body")]));
+        frames(&mut v, &ctx, Vec::new());
+        v.start_drawing(crate::shapes::Template { kind: ShapeKind::TextBox, arrow: false, preset: None });
+        let m = egui::Modifiers::NONE;
+        let (a, b) = (pos2(300.0, 300.0), pos2(600.0, 450.0));
+        frames(&mut v, &ctx, vec![Event::PointerMoved(a), Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: m }]);
+        frames(&mut v, &ctx, vec![Event::PointerMoved(b)]);
+        frames(&mut v, &ctx, vec![Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: m }]);
+        assert!(v.shapes.editing());
+        let key = |k: Key, modifiers: egui::Modifiers| Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers };
+        frames(&mut v, &ctx, vec![Event::Text("one two".into()), key(Key::Home, egui::Modifiers::SHIFT)]);
+        let mut shell = crate::common::Shell { cmd: None, show_formula_bar: false, file_name: "n".into(), fullscreen: false, dark: None, others: Vec::new(), books: Vec::new(), side: None, recording: None };
+        let pre = Event::Ime(egui::ImeEvent::Preedit { text: "ce".into(), active_range_chars: Some(0..2) });
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), events: vec![pre], ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| v.ui(ui, &mut shell));
+        out.textures_delta.clear();
+        assert!(out.platform_output.ime.is_some(), "text selected, the input method is off");
+        frames(&mut v, &ctx, vec![Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }), Event::Ime(egui::ImeEvent::Commit("测试".into()))]);
+        frames(&mut v, &ctx, vec![key(Key::Escape, m)]);
+        let shapes = v.doc.shapes();
+        assert_eq!(shapes[0].1.shape.text.iter().map(|p| p.text()).collect::<Vec<_>>(), ["测试"]);
     }
 
     /// Text typed into a text box: formatted by parts from the ribbon,

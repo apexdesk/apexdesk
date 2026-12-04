@@ -158,6 +158,7 @@ impl SlidesView {
             self.paint_caret(&p, ui.input(|i| i.time));
             ui.ctx().request_repaint_after(web_time::Duration::from_millis(500));
         }
+        self.place_ime(ui.ctx());
 
         // The pointer's look.
         if let Some(q) = hover {

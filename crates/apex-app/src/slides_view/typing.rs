@@ -28,6 +28,10 @@ pub struct Typing {
     pub pending: Option<(Pos2, bool)>,
     /// The cell (row, column) typed in, in a table.
     pub cell: Option<(usize, usize)>,
+    /// What an input method is composing at the caret.
+    pub preedit: crate::vtext::Preedit,
+    /// A click ended a composition: the input method is told so.
+    ime_interrupt: bool,
 }
 
 /// The text typed in object `o`: its own, or that of table cell `cell`.
@@ -109,7 +113,7 @@ impl SlidesView {
         let d = doc_of(o.text());
         let sel = Selection::caret(d.end());
         self.sel = vec![id];
-        self.typing = Some(Typing { id, sel, placed: None, h_pos: None, pending: None, cell: None });
+        self.typing = Some(Typing { id, sel, placed: None, h_pos: None, pending: None, cell: None, preedit: Default::default(), ime_interrupt: false });
     }
 
     /// Starts typing in cell (`r`, `c`) of table `id`, the caret at its end.
@@ -122,7 +126,7 @@ impl SlidesView {
         let sel = Selection::caret(doc_of(Some(body)).end());
         self.stop_typing();
         self.sel = vec![id];
-        self.typing = Some(Typing { id, sel, placed: None, h_pos: None, pending: None, cell: Some((r, c)) });
+        self.typing = Some(Typing { id, sel, placed: None, h_pos: None, pending: None, cell: Some((r, c)), preedit: Default::default(), ime_interrupt: false });
     }
 
     /// Moves typing to the next (`1`) or previous (`-1`) cell of the table,
@@ -412,6 +416,13 @@ impl SlidesView {
 
     /// A click (or drag with `extend`) at screen point `s` in the text.
     pub fn typing_click(&mut self, s: Pos2, extend: bool) {
+        // A click ends a composition (without typing it).
+        if let Some(t) = &mut self.typing
+            && !t.preedit.is_empty()
+        {
+            t.preedit = Default::default();
+            t.ime_interrupt = true;
+        }
         let text = self.typing_text().cloned().unwrap_or_else(|| TextBody::plain(""));
         let Some(p) = self.typing.as_ref().and_then(|t| t.placed.as_ref()).map(|pl| pl.pos_at(&text, s)) else { return };
         self.caret_to(p, extend);
@@ -425,6 +436,55 @@ impl SlidesView {
             let (a, b) = d.word_at(t.sel.cursor);
             t.sel = Selection { anchor: a, cursor: b };
         }
+    }
+
+    /// An input method's event: the composition shown at the caret, or
+    /// what it commits typed over the selection.
+    pub(super) fn typing_ime(&mut self, e: &egui::Event) {
+        let Some(t) = &mut self.typing else { return };
+        t.preedit.follow(e);
+        if let egui::Event::Ime(egui::ImeEvent::Commit(s)) = e
+            && !s.is_empty()
+        {
+            self.type_text(s);
+        }
+    }
+
+    /// Places the input method: at the caret while typing, or on the one
+    /// selected object typing would start in (a composition starts it).
+    pub(super) fn place_ime(&mut self, ctx: &egui::Context) {
+        // A focused field (the notes) places it itself.
+        if ctx.memory(|m| m.focused().is_some()) {
+            self.ime_obj = None;
+            return;
+        }
+        let rect = if let Some(t) = &self.typing {
+            let text = self.typing_text().cloned().unwrap_or_else(|| TextBody::plain(""));
+            t.placed.as_ref().and_then(|pl| pl.caret_rect(&text, t.sel.cursor).map(|r| egui::Rect::from_two_pos(pl.screen(r.min.to_vec2()), pl.screen(vec2(r.min.x, r.max.y)))))
+        } else if let [id] = self.sel[..]
+            // (Not on Android: there it opens the soft keyboard on a tap.)
+            && !cfg!(target_os = "android")
+            && !self.read_only
+            && self.cur_objects().iter().any(|o| o.id == id && can_type(o))
+        {
+            let ch = objects::chain(&self.pres.deck, self.target());
+            let o = self.cur_objects().iter().find(|o| o.id == id);
+            ch.zip(o).zip(self.canvas_xf).map(|((ch, o), xf)| xf.rect(&ch.frame(o)))
+        } else {
+            None
+        };
+        let Some(rect) = rect else {
+            self.ime_obj = None;
+            return;
+        };
+        let id = self.typing.as_ref().map_or_else(|| self.sel.first().copied(), |t| Some(t.id));
+        let mut interrupt = self.ime_obj.is_some() && self.ime_obj != id;
+        self.ime_obj = id;
+        if let Some(t) = &mut self.typing {
+            interrupt |= std::mem::take(&mut t.ime_interrupt);
+        }
+        let cursor = egui::Rect::from_min_size(rect.min, vec2(1.0, rect.height().clamp(1.0, 40.0)));
+        ctx.output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect, cursor_rect: cursor, should_interrupt_composition: interrupt }));
     }
 
     /// The keys and text typed this frame: used ones are taken out.
@@ -441,10 +501,12 @@ impl SlidesView {
                     self.type_text(&s);
                     used_text = true;
                 }
-                egui::Event::Ime(egui::ImeEvent::Commit(s)) if !s.is_empty() => {
-                    self.type_text(&s);
+                egui::Event::Ime(_) => {
+                    self.typing_ime(&e);
                     used_text = true;
                 }
+                // The keys of a composition are the input method's.
+                egui::Event::Key { .. } if self.typing.as_ref().is_some_and(|t| !t.preedit.is_empty()) => {}
                 egui::Event::Copy | egui::Event::Cut => {
                     if let Some(s) = self.typing_selected() {
                         self.keep_copied_text(&s);
@@ -537,8 +599,13 @@ impl SlidesView {
                 }
             }
         }
-        // The caret blinks.
-        if (time * 2.0) as i64 % 2 == 0
+        // The composition at the caret, or the caret (blinking).
+        if !t.preedit.is_empty() {
+            if let Some(r) = pl.caret_rect(&text, sel.cursor) {
+                let at = egui::Rect::from_min_size(pl.screen(r.min.to_vec2()), vec2(0.0, r.height()));
+                crate::vtext::paint_preedit(p, at, r.height() * 0.8, &t.preedit, false, Color32::BLACK, Color32::WHITE);
+            }
+        } else if (time * 2.0) as i64 % 2 == 0
             && let Some(r) = pl.caret_rect(&text, sel.cursor)
         {
             p.line_segment([pl.screen(r.min.to_vec2()), pl.screen(vec2(r.min.x, r.max.y))], Stroke::new(1.5, Color32::BLACK));
@@ -634,6 +701,42 @@ mod tests {
         assert_eq!(text(&v), "Hello");
         v.undo();
         assert_eq!(text(&v), "");
+    }
+
+    // An input method composes in a selected text box (typing starts on
+    // its first composition, not on a Latin letter) and in one being
+    // typed in: the composition shows at the caret, the commit is typed.
+    #[test]
+    fn input_method_types_in_text_boxes() {
+        let (mut v, id) = typing_view();
+        v.type_text("Hi ");
+        v.stop_typing();
+        v.sel = vec![id];
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut shell = crate::common::Shell { cmd: None, show_formula_bar: false, file_name: "ime".into(), fullscreen: false, dark: None, others: Vec::new(), books: Vec::new(), side: None, recording: None };
+        let mut frame = |v: &mut SlidesView, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| v.ui(ui, &mut shell));
+            out.textures_delta.clear();
+            out.platform_output.ime
+        };
+        frame(&mut v, Vec::new());
+        assert!(frame(&mut v, Vec::new()).is_some(), "a text box selected, the input method is off");
+        let pre = |t: &str| egui::Event::Ime(egui::ImeEvent::Preedit { text: t.into(), active_range_chars: Some(0..t.chars().count()) });
+        frame(&mut v, vec![pre("n")]);
+        assert_eq!(v.typing.as_ref().map(|t| t.id), Some(id), "a composition doesn't start typing");
+        assert!(frame(&mut v, vec![pre("ni")]).is_some());
+        assert_eq!(v.typing.as_ref().unwrap().preedit.text, "ni");
+        assert_eq!(text(&v), "Hi ", "the composition is typed before it is committed");
+        frame(&mut v, vec![pre(""), egui::Event::Ime(egui::ImeEvent::Commit("你好".into()))]);
+        assert_eq!(text(&v), "Hi 你好");
+        assert!(v.typing.as_ref().unwrap().preedit.is_empty());
+        // Over a selection, the commit replaces it.
+        v.typing_key(Key::A, Modifiers::COMMAND);
+        frame(&mut v, vec![pre("ce")]);
+        frame(&mut v, vec![egui::Event::Ime(egui::ImeEvent::Commit("测试".into()))]);
+        assert_eq!(text(&v), "测试");
     }
 
     #[test]
