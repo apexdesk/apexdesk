@@ -1,8 +1,8 @@
 # Tests on every push and pull request, and the programs for every platform:
 # Linux (x86-64 and ARM: portable, .deb, .rpm), Windows (x86-64 and ARM zip,
 # x86-64 MSI and MSIX), macOS (Apple silicon and Intel in one .dmg),
-# Android (APK signed with the release key when the secrets hold it, else
-# with a debug key made here, named -debug) and the browser version
+# Android (APK signed with the release key from the secrets; without them
+# the job fails, no debug-signed APK is made) and the browser version
 # `apexdesk serve` serves. Each build is kept as a workflow artifact; a tag
 # v* also puts them in a draft release.
 name: CI
@@ -233,31 +233,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      # The release key when the repository has it as secrets (the keystore
-      # in base64 and its password); else a debug key made here, for
-      # trying out, and the APK's name says so.
+      # The release key, from the repository's secrets (the keystore in
+      # base64 and its password). Without it the job fails: an APK signed
+      # with another key couldn't update the installed one.
       - name: Signing key
         env:
           KEYSTORE_B64: ${{ secrets.APEXDESK_ANDROID_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "APEXDESK_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-          else
-            mkdir -p ~/.android
-            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::APEXDESK_ANDROID_KEYSTORE_B64 is not set: the APK is only signed with the release key"
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "APEXDESK_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
       - name: APK
         env:
           APEXDESK_ANDROID_KEY_PASS: ${{ secrets.APEXDESK_ANDROID_KEY_PASS }}
-        run: |
-          if [ -n "${APEXDESK_ANDROID_KEYSTORE:-}" ]; then
-            packaging/android/apk.sh
-          else
-            packaging/android/apk.sh --debug
-            for f in dist/*-android.apk; do mv -- "$f" "${f%.apk}-debug.apk"; done
-          fi
+        run: packaging/android/apk.sh
       - if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

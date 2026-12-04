@@ -17,7 +17,8 @@ What each script makes, and whether it has been tried:
 
 .github/workflows/ci.yml builds on GitHub Actions, from the public (PolyForm Strict)
 code, the zips, portables, deb, rpm, dmg, MSI, MSIX (unsigned: for the
-Store, or to sign) and the APK (signed with a debug key made there).
+Store, or to sign) and the APK (signed with the release key, kept as
+the repository's secrets; without them the job fails).
 
 "built and inspected": packages made with a stand-in program and their
 contents and dependencies listed (dpkg-deb -c, rpm -qlp); not installed.
