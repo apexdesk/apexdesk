@@ -32,6 +32,15 @@ done
 check packaging/windows/msix/AppxManifest.xml \
     "$(sed -n 's/^[[:space:]]*Version="\([0-9.]*\)\.0"$/\1/p' packaging/windows/msix/AppxManifest.xml | head -1)"
 
+# The download page links to this version's release (pages/ is not in
+# every copy of the tree).
+if [ -f pages/download.html ]; then
+    for v in $(grep -o 'releases/download/v[0-9][0-9.]*/' pages/download.html | sed 's|releases/download/v\([0-9.]*\)/|\1|' | sort -u); do
+        check "pages/download.html" "$v"
+    done
+    grep -q "releases/download/v$version/" pages/download.html || check "pages/download.html" ""
+fi
+
 # The toolchain: rust-toolchain.toml and the one CI installs.
 if [ -f rust-toolchain.toml ]; then
     rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)

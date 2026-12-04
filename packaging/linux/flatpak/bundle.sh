@@ -16,6 +16,7 @@ ver=$(basename "$tarball" | sed -n 's/^apexdesk-\(.*\)-linux-.*/\1/p')
 arch=$(basename "$tarball" | sed -n 's/.*-linux-\([a-z0-9_]*\)-portable.*/\1/p')
 work=$out/flatpak-work
 rm -rf "$work"
+trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/src"
 tar xzf "$tarball" -C "$work/src" --strip-components=1
 
@@ -33,11 +34,10 @@ install -Dm644 "$linux/apexdesk-256.png" "$a/share/icons/hicolor/256x256/apps/$i
 install -Dm644 "$here/$id.metainfo.xml" "$a/share/metainfo/$id.metainfo.xml"
 
 flatpak build-finish "$work/app" --command=apexdesk \
-  --share=ipc --socket=x11 --socket=wayland --device=dri --share=network \
+  --share=ipc --socket=fallback-x11 --socket=wayland --device=dri --share=network \
   --filesystem=home --filesystem=xdg-run/pipewire-0:ro --socket=pulseaudio \
-  --socket=cups --talk-name=org.freedesktop.portal.Desktop
+  --socket=cups
 flatpak build-export --arch="$arch" "$work/repo" "$work/app"
 flatpak build-bundle --arch="$arch" --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
   "$work/repo" "$out/apexdesk-$ver-linux-$arch.flatpak" $id
-rm -rf "$work"
 echo "$out/apexdesk-$ver-linux-$arch.flatpak"

@@ -30,10 +30,16 @@ log="$out/cargo.log"
 start=$(date +%s)
 
 # Capped like every heavy job on this machine: memory, no swap storm,
-# six compile jobs, no incremental cache (it fills the disk).
+# six compile jobs, no incremental cache (it fills the disk). Without
+# systemd's user manager (macOS, a container, a CI runner) the memory cap
+# is left out.
+cap=(systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=1G)
+if ! command -v systemd-run >/dev/null 2>&1 || ! "${cap[@]}" true >/dev/null 2>&1; then
+    echo "systemd-run can't start a user scope here: running without the memory cap" >&2
+    cap=()
+fi
 APEXDESK_QA_MODE=$mode APEXDESK_QA_OUT=$out APEXDESK_QA_ACCEPT_SCREENS=$accept CARGO_INCREMENTAL=0 \
-    systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=1G \
-    cargo test -q -j 6 -p apex-app --no-fail-fast -- --ignored qa_ >"$log" 2>&1
+    "${cap[@]}" cargo test -q -j 6 -p apex-app --no-fail-fast -- --ignored qa_ >"$log" 2>&1
 status=$?
 
 # The sections' reports, one after another.

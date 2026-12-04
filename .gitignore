@@ -3,3 +3,15 @@
 /.claude/
 /dist
 __pycache__/
+/stage
+# Keys and secrets never go in the tree.
+*.pfx
+*.p12
+*.keystore
+*.jks
+*.pem
+*.key
+.env
+.env.*
+# Test certificates made for the tests, with known passwords.
+!/crates/apex-sign/tests/data/*.p12

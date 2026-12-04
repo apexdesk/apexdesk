@@ -13,14 +13,15 @@
 # come through the runtime's hunspell locale extension.
 app-id: io.github.apexdesk.ApexDesk
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: apexdesk
 finish-args:
   - --share=ipc
-  - --socket=x11
+  # X11 only where there is no Wayland.
+  - --socket=fallback-x11
   - --socket=wayland
   - --device=dri
   - --share=network
@@ -28,9 +29,11 @@ finish-args:
   # through the portal without it).
   - --filesystem=home
   - --filesystem=xdg-run/pipewire-0:ro
+  - --socket=pulseaudio
   # Printing goes through the system's lp.
+  # The portals (org.freedesktop.portal.Desktop) are reachable from every
+  # sandbox: no --talk-name for them.
   - --socket=cups
-  - --talk-name=org.freedesktop.portal.*
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
@@ -49,6 +52,7 @@ modules:
       - install -Dm644 packaging/linux/apexdesk.svg /app/share/icons/hicolor/scalable/apps/io.github.apexdesk.ApexDesk.svg
       - install -Dm644 packaging/linux/apexdesk-256.png /app/share/icons/hicolor/256x256/apps/io.github.apexdesk.ApexDesk.png
       - install -Dm644 packaging/linux/flatpak/io.github.apexdesk.ApexDesk.metainfo.xml /app/share/metainfo/io.github.apexdesk.ApexDesk.metainfo.xml
+      - for f in LICENSE NOTICE EULA.md EULA.es.md THIRD-PARTY-NOTICES.md; do if [ -f "$f" ]; then install -Dm644 "$f" "/app/share/licenses/io.github.apexdesk.ApexDesk/$f"; fi; done
     sources:
       - type: dir
         path: ../../..

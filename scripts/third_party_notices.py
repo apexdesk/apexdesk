@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Regenerate THIRD-PARTY-NOTICES.md at the repository root.
 
-Walks the `apex-app` binary's normal (non-dev) dependency closure via
-`cargo metadata`, picks the permissive side of each dual/triple-licensed
+Walks the normal (non-dev) dependency closure of everything shipped (the
+`apex-app` binary, the Android app `apex-android` and the browser version
+`apex-web`, as one union) via `cargo metadata`, picks the permissive side of each dual/triple-licensed
 crate, and groups crates by the resulting license text. License texts are
 not retyped by hand: for each license family we reuse the verbatim file
 found in a crate's own package directory under `~/.cargo/registry/src`
@@ -70,17 +71,21 @@ def sh(*args):
     return subprocess.run(args, cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout
 
 
+# The crates whose builds are shipped: their dependencies together.
+ROOTS = ("apex-app", "apex-android", "apex-web")
+
+
 def cargo_metadata():
     out = sh("cargo", "metadata", "--format-version=1", "-q")
     return json.loads(out)
 
 
-def normal_closure(md, root_name="apex-app"):
+def normal_closure(md, root_names=ROOTS):
     packages = {p["id"]: p for p in md["packages"]}
     nodes = {n["id"]: n for n in md["resolve"]["nodes"]}
-    root_id = next(p["id"] for p in md["packages"] if p["name"] == root_name)
+    root_ids = [p["id"] for p in md["packages"] if p["name"] in root_names]
     seen = set()
-    stack = [root_id]
+    stack = list(root_ids)
     while stack:
         cur = stack.pop()
         if cur in seen:
@@ -94,7 +99,6 @@ def normal_closure(md, root_name="apex-app"):
             is_normal = (not kinds) or any(dk.get("kind") is None for dk in kinds)
             if is_normal:
                 stack.append(dep["pkg"])
-    seen.discard(root_id)
     members = set(md["workspace_members"])
     return [packages[i] for i in seen if i not in members]
 
@@ -392,7 +396,8 @@ def main():
     lines.append(
         "ApexDesk is proprietary software (see LICENSE), but it is built on "
         "many open-source Rust crates. This file lists every crate that "
-        "compiles into the `apexdesk` binary as a normal (non-dev, non-test) "
+        "compiles into the `apexdesk` binary, the Android app or the browser "
+        "version as a normal (non-dev, non-test) "
         "dependency, grouped by the permissive license each one offers, plus "
         "the ECMA-376 preset shape data, a vendored `epaint` patch and "
         "pdfium's standard 14 fonts."
