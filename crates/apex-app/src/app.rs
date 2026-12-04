@@ -2323,6 +2323,17 @@ impl eframe::App for App {
         if self.script.is_none() && !cfg!(test) {
             use std::io::Write;
             let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            // Not `exit`: it runs this thread's thread-local destructors,
+            // and the window library's event loop is one: it closes the
+            // Wayland connection while the clipboard's thread still reads
+            // it (a crash on closing, now and then).
+            #[cfg(unix)]
+            // SAFETY: `_exit` only ends the process.
+            unsafe {
+                libc::_exit(0)
+            };
+            #[cfg(not(unix))]
             std::process::exit(0);
         }
     }
