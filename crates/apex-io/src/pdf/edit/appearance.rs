@@ -1,13 +1,14 @@
 //! Appearance streams: what an annotation or a form field looks like,
 //! drawn once so that every viewer shows the same. Text uses Helvetica
-//! (one of the standard fonts every viewer has) in WinAnsi, so characters
-//! outside Western European ones show as "?"; the annotation's own text
-//! keeps them all.
+//! (one of the standard fonts every viewer has) in WinAnsi; text with
+//! other characters uses an embedded font (see `textfont`), or shows
+//! them as "?" when no font has them.
 
 use std::sync::Arc;
 
 use super::super::obj::{Dict, Obj};
 use super::super::tables;
+use super::textfont::TextFont;
 use super::write::deflate;
 
 /// Font resource names.
@@ -122,17 +123,22 @@ pub fn width(s: &str, bold: bool, size: f64) -> f64 {
 
 /// `text` broken into lines of at most `w` wide.
 pub fn wrap(text: &str, w: f64, size: f64, bold: bool) -> Vec<String> {
+    wrap_by(text, w, &|s| width(s, bold, size))
+}
+
+/// `text` broken into lines of at most `w` wide, as `width` measures.
+pub fn wrap_by(text: &str, w: f64, width: &dyn Fn(&str) -> f64) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
         for word in para.split(' ') {
             let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if width(&cand, bold, size) <= w || line.is_empty() {
+            if width(&cand) <= w || line.is_empty() {
                 line = cand;
                 // A word longer than the line is broken by characters.
-                while width(&line, bold, size) > w && line.chars().count() > 1 {
+                while width(&line) > w && line.chars().count() > 1 {
                     let mut cut = line.len();
-                    while cut > 0 && width(&line[..cut], bold, size) > w {
+                    while cut > 0 && width(&line[..cut]) > w {
                         cut = line[..cut].char_indices().next_back().map_or(0, |(i, _)| i);
                     }
                     if cut == 0 {
@@ -153,20 +159,26 @@ pub fn wrap(text: &str, w: f64, size: f64, bold: bool) -> Vec<String> {
 
 /// Text lines at the top left of a `w` by `h` box with `pad` around.
 pub fn text_block(lines: &[String], w: f64, h: f64, size: f64, color: u32, pad: f64, align: u8) -> String {
-    let mut s = format!("BT /{HELV} {} Tf {} rg\n", n(size), rgb(color));
+    text_block_in(&TextFont::helvetica(), lines, w, h, size, color, pad, align)
+}
+
+/// `text_block` in `font`.
+#[allow(clippy::too_many_arguments)]
+pub fn text_block_in(font: &TextFont, lines: &[String], w: f64, h: f64, size: f64, color: u32, pad: f64, align: u8) -> String {
+    let mut s = format!("BT /{} {} Tf {} rg\n", font.name(false), n(size), rgb(color));
     let lead = size * 1.15;
     let mut y = h - pad - size * 0.9;
     for l in lines {
         if y < -size {
             break;
         }
-        let tw = width(l, false, size);
+        let tw = font.width(l, false, size);
         let x = match align {
             1 => (w - tw) / 2.0,
             2 => w - pad - tw,
             _ => pad,
         };
-        s.push_str(&format!("1 0 0 1 {} {} Tm {} Tj\n", n(x), n(y), string(l)));
+        s.push_str(&format!("1 0 0 1 {} {} Tm {} Tj\n", n(x), n(y), font.string(l)));
         y -= lead;
     }
     s.push_str("ET\n");
@@ -226,7 +238,9 @@ mod tests {
         assert_eq!(win_ansi('A'), b'A');
         assert_eq!(win_ansi('é'), 0xE9);
         assert_eq!(win_ansi('€'), 0x80);
+        // Not in WinAnsi: such text is drawn with an embedded font.
         assert_eq!(win_ansi('中'), b'?');
+        assert!(super::super::textfont::needs_font("机密") && !super::super::textfont::needs_font("Zoë €5?"));
         assert_eq!(string("a(b)é"), "(a\\(b\\)\\351)");
         assert!((width("Hello", false, 10.0) - 22.78).abs() < 0.01);
         let lines = wrap("one two three four", width("one two", false, 10.0) + 0.1, 10.0, false);

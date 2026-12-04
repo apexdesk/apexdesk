@@ -4,8 +4,9 @@
 
 use apex_i18n::tr;
 
-use super::appearance::{n, string, width, wrap};
+use super::appearance::n;
 use super::stamp::{Place, Stamp};
+use super::textfont::TextFont;
 use super::{PdfDoc, deflate};
 use crate::pdf::obj::{Dict, Obj};
 
@@ -73,7 +74,14 @@ pub fn build(parts: &[Part], o: &Dossier) -> (Vec<u8>, Vec<(usize, String)>) {
         ])));
         (k, doc.r(f))
     });
-    let res = Dict::of(vec![("Font", Obj::Dict(Dict::of(fonts.to_vec())))]);
+    let mut fonts = fonts.to_vec();
+    // Titles Helvetica can't show are drawn with an embedded font.
+    let all: Vec<&str> = [o.title.as_str(), o.subtitle.as_str(), tr("dossier.part"), tr("dossier.contents")].into_iter().chain(parts.iter().map(|p| p.title.as_str())).collect();
+    let tf = TextFont::for_text(&mut doc, &all.join("\n"));
+    if let Some(r) = tf.reference() {
+        fonts.push(("F3", r));
+    }
+    let res = Dict::of(vec![("Font", Obj::Dict(Dict::of(fonts)))]);
     // Each part's title and first page, counted without the contents.
     let mut starts: Vec<(String, usize)> = Vec::new();
     for (i, p) in parts.iter().enumerate() {
@@ -83,7 +91,7 @@ pub fn build(parts: &[Part], o: &Dossier) -> (Vec<u8>, Vec<(usize, String)>) {
             Ok(_) => {
                 if o.separators {
                     doc.insert_blank(at);
-                    let body = separator(&doc, doc.pages()[at], starts.len() + 1, &p.title);
+                    let body = separator(&doc, &tf, doc.pages()[at], starts.len() + 1, &p.title);
                     doc.draw(at, &body, &res, Vec::new());
                 }
                 starts.push((p.title.clone(), at));
@@ -107,12 +115,12 @@ pub fn build(parts: &[Part], o: &Dossier) -> (Vec<u8>, Vec<(usize, String)>) {
     }
     let pages = doc.pages();
     if o.cover {
-        let body = cover(&doc, pages[0], o);
+        let body = cover(&doc, &tf, pages[0], o);
         doc.draw(0, &body, &res, Vec::new());
     }
     for (k, chunk) in starts.chunks(PER_PAGE).take(index_pages).enumerate() {
         let at = first + k;
-        let (body, links) = contents(&doc, pages[at], chunk, k * PER_PAGE, k == 0, &pages);
+        let (body, links) = contents(&doc, &tf, pages[at], chunk, k * PER_PAGE, k == 0, &pages);
         doc.draw(at, &body, &res, links);
     }
     if index_pages > 0 {
@@ -132,14 +140,16 @@ pub fn build(parts: &[Part], o: &Dossier) -> (Vec<u8>, Vec<(usize, String)>) {
         info.title = o.title.trim().to_string();
         doc.set_info(&info);
     }
+    tf.finish(&mut doc);
     (doc.to_bytes_whole(), failed)
 }
 
 /// Lines of text: (x, y from the top, size, bold, text).
-fn text(h: f64, items: &[(f64, f64, f64, bool, String)]) -> String {
+fn text(tf: &TextFont, h: f64, items: &[(f64, f64, f64, bool, String)]) -> String {
     let mut out = String::from("0 g\n");
     for (x, y, size, bold, t) in items {
-        out += &format!("BT /{} {} Tf {} {} Td {} Tj ET\n", if *bold { "F2" } else { "F1" }, n(*size), n(*x), n(h - y), string(t));
+        let font = if tf.embedded() { "F3" } else if *bold { "F2" } else { "F1" };
+        out += &format!("BT /{font} {} Tf {} {} Td {} Tj ET\n", n(*size), n(*x), n(h - y), tf.string(t));
     }
     out
 }
@@ -149,39 +159,39 @@ fn size_of(doc: &PdfDoc, pn: u32) -> (f64, f64) {
     (g.width, g.height)
 }
 
-fn cover(doc: &PdfDoc, pn: u32, o: &Dossier) -> String {
+fn cover(doc: &PdfDoc, tf: &TextFont, pn: u32, o: &Dossier) -> String {
     let (w, h) = size_of(doc, pn);
     let mut items = Vec::new();
     let mut y = h * 0.38;
-    for l in wrap(o.title.trim(), w - 2.0 * MARGIN, 28.0, true) {
-        items.push(((w - width(&l, true, 28.0)) / 2.0, y, 28.0, true, l));
+    for l in tf.wrap(o.title.trim(), w - 2.0 * MARGIN, 28.0, true) {
+        items.push(((w - tf.width(&l, true, 28.0)) / 2.0, y, 28.0, true, l));
         y += 36.0;
     }
     // A rule between the title and the subtitle.
     let rule = y - 22.0;
     y += 10.0;
-    for l in wrap(o.subtitle.trim(), w - 2.0 * MARGIN, 14.0, false) {
-        items.push(((w - width(&l, false, 14.0)) / 2.0, y, 14.0, false, l));
+    for l in tf.wrap(o.subtitle.trim(), w - 2.0 * MARGIN, 14.0, false) {
+        items.push(((w - tf.width(&l, false, 14.0)) / 2.0, y, 14.0, false, l));
         y += 20.0;
     }
-    format!("0.6 g {} {} {} 1 re f\n{}", n(MARGIN * 2.0), n(h - rule), n(w - MARGIN * 4.0), text(h, &items))
+    format!("0.6 g {} {} {} 1 re f\n{}", n(MARGIN * 2.0), n(h - rule), n(w - MARGIN * 4.0), text(tf, h, &items))
 }
 
-fn separator(doc: &PdfDoc, pn: u32, num: usize, title: &str) -> String {
+fn separator(doc: &PdfDoc, tf: &TextFont, pn: u32, num: usize, title: &str) -> String {
     let (w, h) = size_of(doc, pn);
     let label = tr("dossier.part").replace("{n}", &num.to_string());
-    let mut items = vec![((w - width(&label, false, 14.0)) / 2.0, h * 0.40, 14.0, false, label)];
+    let mut items = vec![((w - tf.width(&label, false, 14.0)) / 2.0, h * 0.40, 14.0, false, label)];
     let mut y = h * 0.40 + 40.0;
-    for l in wrap(title, w - 2.0 * MARGIN, 24.0, true) {
-        items.push(((w - width(&l, true, 24.0)) / 2.0, y, 24.0, true, l));
+    for l in tf.wrap(title, w - 2.0 * MARGIN, 24.0, true) {
+        items.push(((w - tf.width(&l, true, 24.0)) / 2.0, y, 24.0, true, l));
         y += 30.0;
     }
-    text(h, &items)
+    text(tf, h, &items)
 }
 
 /// A page of the contents: entries `chunk` (numbered from `from`), each
 /// with its page number and a link to it.
-fn contents(doc: &PdfDoc, pn: u32, chunk: &[(String, usize)], from: usize, heading: bool, pages: &[u32]) -> (String, Vec<([f64; 4], u32)>) {
+fn contents(doc: &PdfDoc, tf: &TextFont, pn: u32, chunk: &[(String, usize)], from: usize, heading: bool, pages: &[u32]) -> (String, Vec<([f64; 4], u32)>) {
     let (w, h) = size_of(doc, pn);
     let mut items = Vec::new();
     let mut links = Vec::new();
@@ -194,12 +204,12 @@ fn contents(doc: &PdfDoc, pn: u32, chunk: &[(String, usize)], from: usize, headi
     let mut dots = String::new();
     for (k, (title, at)) in chunk.iter().enumerate() {
         let num = (at + 1).to_string();
-        let nw = width(&num, false, size);
+        let nw = tf.width(&num, false, size);
         let lead = format!("{}.  ", from + k + 1);
-        let room = w - 2.0 * MARGIN - nw - width(&lead, false, size) - 16.0;
+        let room = w - 2.0 * MARGIN - nw - tf.width(&lead, false, size) - 16.0;
         let mut t = title.clone();
-        if width(&t, false, size) > room {
-            while !t.is_empty() && width(&format!("{t}…"), false, size) > room {
+        if tf.width(&t, false, size) > room {
+            while !t.is_empty() && tf.width(&format!("{t}…"), false, size) > room {
                 t.pop();
             }
             t.push('…');
@@ -207,7 +217,7 @@ fn contents(doc: &PdfDoc, pn: u32, chunk: &[(String, usize)], from: usize, headi
         items.push((MARGIN, y, size, false, format!("{lead}{t}")));
         items.push((w - MARGIN - nw, y, size, false, num));
         // Dotted leader between title and number.
-        let x0 = MARGIN + width(&format!("{lead}{t}"), false, size) + 6.0;
+        let x0 = MARGIN + tf.width(&format!("{lead}{t}"), false, size) + 6.0;
         let x1 = w - MARGIN - nw - 6.0;
         if x1 > x0 {
             dots += &format!("{} {} m {} {} l\n", n(x0), n(h - y), n(x1), n(h - y));
@@ -215,7 +225,7 @@ fn contents(doc: &PdfDoc, pn: u32, chunk: &[(String, usize)], from: usize, headi
         links.push(([MARGIN, h - y - 4.0, w - MARGIN, h - y + size], pages[*at]));
         y += LINE;
     }
-    (format!("q 0.5 G 0.6 w [1 3] 0 d\n{dots}S Q\n{}", text(h, &items)), links)
+    (format!("q 0.5 G 0.6 w [1 3] 0 d\n{dots}S Q\n{}", text(tf, h, &items)), links)
 }
 
 impl PdfDoc {

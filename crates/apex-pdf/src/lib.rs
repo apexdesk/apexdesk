@@ -943,75 +943,48 @@ impl Writer {
     /// Writes a used font (Type0 + descendant + descriptor + program +
     /// ToUnicode); returns the Type0 font object id.
     fn font(&mut self, f: &FontEntry) -> usize {
-        let font = &f.font;
-        let gids: BTreeSet<u16> = f.used.values().map(|u| u.0).collect();
-        let tag = subset_tag(font, &gids);
-        let base = format!("{tag}+{}", font.name);
+        let p = font_parts(f);
+        let base = &p.base_font;
         let (type0, cid, desc, file, tounicode) = (self.alloc(), self.alloc(), self.alloc(), self.alloc(), self.alloc());
 
-        let (program, file_key, file_dict) = match font.outlines {
-            Outlines::Glyf => {
-                let sub = font.subset_glyf(&gids);
-                let len = sub.len();
-                (sub, "FontFile2", format!("/Length1 {len} /Filter /FlateDecode"))
-            }
-            Outlines::Cff => (font.subset_cff(&gids), "FontFile3", "/Subtype /OpenType /Filter /FlateDecode".to_string()),
+        let (file_key, file_dict) = if p.cff {
+            ("FontFile3", "/Subtype /OpenType /Filter /FlateDecode".to_string())
+        } else {
+            ("FontFile2", format!("/Length1 {} /Filter /FlateDecode", p.program.len()))
         };
-        self.stream(file, &file_dict, &deflate(&program));
+        self.stream(file, &file_dict, &deflate(&p.program));
 
-        let m = &font.metrics;
         self.obj(
             desc,
             &format!(
                 "<< /Type /FontDescriptor /FontName /{base} /Flags {} /FontBBox [{}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /{file_key} {file} 0 R >>",
-                m.flags,
-                m.bbox.map(num).join(" "),
-                num(m.italic_angle),
-                num(m.ascent),
-                num(m.descent),
-                num(m.cap_height),
-                num(m.stem_v.round()),
+                p.flags,
+                p.bbox.map(num).join(" "),
+                num(p.italic_angle),
+                num(p.ascent),
+                num(p.descent),
+                num(p.cap_height),
+                num(p.stem_v),
             ),
         );
 
         // /W: runs of consecutive codes share one array.
-        let mut w = String::new();
-        let mut prev: Option<u16> = None;
-        for (&code, &(gid, _)) in f.used.iter().filter(|(c, _)| **c != 0 || font.outlines == Outlines::Cff) {
-            if prev.is_some_and(|p| p as u32 + 1 == code as u32) {
-                w.push(' ');
-            } else {
-                if prev.is_some() {
-                    w.push_str("] ");
-                }
-                let _ = write!(w, "{code} [");
-            }
-            w.push_str(&num(font.width(gid)));
-            prev = Some(code);
-        }
-        if prev.is_some() {
-            w.push(']');
-        }
+        let w = p.widths.iter().map(|(c, ws)| format!("{c} [{}]", ws.iter().map(|v| num(*v)).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(" ");
 
         let sysinfo = "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>";
-        let cid_dict = match font.outlines {
-            Outlines::Glyf => {
+        let cid_dict = match &p.cid_to_gid {
+            Some(map) => {
                 let map_id = self.alloc();
-                let max = f.used.keys().next_back().copied().unwrap_or(0) as usize;
-                let mut map = vec![0u8; 2 * (max + 1)];
-                for (&code, &(gid, _)) in &f.used {
-                    map[2 * code as usize..2 * code as usize + 2].copy_from_slice(&gid.to_be_bytes());
-                }
-                self.stream(map_id, "/Filter /FlateDecode", &deflate(&map));
+                self.stream(map_id, "/Filter /FlateDecode", &deflate(map));
                 format!("/Subtype /CIDFontType2 /CIDToGIDMap {map_id} 0 R")
             }
-            Outlines::Cff => "/Subtype /CIDFontType0".to_string(),
+            None => "/Subtype /CIDFontType0".to_string(),
         };
         self.obj(
             cid,
             &format!("<< /Type /Font {cid_dict} /BaseFont /{base} {sysinfo} /FontDescriptor {desc} 0 R /DW 1000 /W [{w}] >>"),
         );
-        self.stream(tounicode, "/Filter /FlateDecode", &deflate(to_unicode(&f.used).as_bytes()));
+        self.stream(tounicode, "/Filter /FlateDecode", &deflate(p.to_unicode.as_bytes()));
         self.obj(
             type0,
             &format!(
@@ -1168,6 +1141,100 @@ fn pdf_string_ascii(s: &str) -> String {
     }
     out.push(')');
     out
+}
+
+/// What a used font's Type0 font is made of, subset to the glyphs shown.
+pub struct FontParts {
+    /// Subset tag + the font's name.
+    pub base_font: String,
+    /// The font program, not compressed: TrueType (FontFile2) or, when
+    /// `cff`, OpenType CFF (FontFile3 /Subtype /OpenType).
+    pub program: Vec<u8>,
+    pub cff: bool,
+    pub flags: u32,
+    pub bbox: [f32; 4],
+    pub italic_angle: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub cap_height: f32,
+    pub stem_v: f32,
+    /// /W of the CID font: runs of consecutive codes and their widths.
+    pub widths: Vec<(u16, Vec<f32>)>,
+    /// CIDToGIDMap stream data (TrueType; CFF fonts use their CIDs).
+    pub cid_to_gid: Option<Vec<u8>>,
+    /// The ToUnicode CMap.
+    pub to_unicode: String,
+}
+
+fn font_parts(f: &FontEntry) -> FontParts {
+    let font = &f.font;
+    let gids: BTreeSet<u16> = f.used.values().map(|u| u.0).collect();
+    let tag = subset_tag(font, &gids);
+    let cff = font.outlines == Outlines::Cff;
+    let program = if cff { font.subset_cff(&gids) } else { font.subset_glyf(&gids) };
+    let mut widths: Vec<(u16, Vec<f32>)> = Vec::new();
+    for (&code, &(gid, _)) in f.used.iter().filter(|(c, _)| **c != 0 || cff) {
+        match widths.last_mut() {
+            Some((first, ws)) if *first as u32 + ws.len() as u32 == code as u32 => ws.push(font.width(gid)),
+            _ => widths.push((code, vec![font.width(gid)])),
+        }
+    }
+    let cid_to_gid = (!cff).then(|| {
+        let max = f.used.keys().next_back().copied().unwrap_or(0) as usize;
+        let mut map = vec![0u8; 2 * (max + 1)];
+        for (&code, &(gid, _)) in &f.used {
+            map[2 * code as usize..2 * code as usize + 2].copy_from_slice(&gid.to_be_bytes());
+        }
+        map
+    });
+    let m = &font.metrics;
+    FontParts {
+        base_font: format!("{tag}+{}", font.name),
+        program,
+        cff,
+        flags: m.flags,
+        bbox: m.bbox,
+        italic_angle: m.italic_angle,
+        ascent: m.ascent,
+        descent: m.descent,
+        cap_height: m.cap_height,
+        stem_v: m.stem_v.round(),
+        widths,
+        cid_to_gid,
+        to_unicode: to_unicode(&f.used),
+    }
+}
+
+/// A font embedded in a PDF this crate doesn't write (text added by the
+/// PDF editor in scripts the standard fonts lack): the codes chars are
+/// shown with (Identity-H, two bytes each), then its Type0 font's parts.
+pub struct EmbedFont(FontEntry);
+
+impl EmbedFont {
+    /// A TrueType/OpenType font (face `index` of a collection).
+    pub fn new(data: Arc<[u8]>, index: u32) -> Option<EmbedFont> {
+        let font = Font::parse(data, index)?;
+        Some(EmbedFont(FontEntry { font, used: BTreeMap::new(), codes: HashMap::new(), shaped: HashMap::new(), next_code: 1 }))
+    }
+
+    pub fn has_char(&self, c: char) -> bool {
+        self.0.font.has_char(c)
+    }
+
+    /// Advance width of `c` in 1/1000 em.
+    pub fn advance(&self, c: char) -> f32 {
+        self.0.font.width(self.0.font.glyph_id(c))
+    }
+
+    /// The code that shows `c`, and its width in 1/1000 em.
+    pub fn code(&mut self, c: char) -> (u16, f32) {
+        self.0.code(c)
+    }
+
+    /// The font's parts, subset to the chars given codes so far.
+    pub fn parts(&self) -> FontParts {
+        font_parts(&self.0)
+    }
 }
 
 fn to_unicode(used: &BTreeMap<u16, (u16, char)>) -> String {

@@ -122,6 +122,23 @@ fn safe_library_search() {
     }
 }
 
+/// System fonts for text added to PDFs: a sans like Helvetica, then a
+/// CJK one (Korean, Japanese or Chinese as the text is).
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn pdf_text_fonts(text: &str) -> Vec<(std::sync::Arc<[u8]>, u32)> {
+    let has = |lo: char, hi: char| text.chars().any(|c| (lo..=hi).contains(&c));
+    let cjk = if has('\u{AC00}', '\u{D7AF}') || has('\u{1100}', '\u{11FF}') {
+        "Malgun Gothic"
+    } else if has('\u{3040}', '\u{30FF}') {
+        "MS Gothic"
+    } else {
+        "SimHei"
+    };
+    let style = apex_io::pdf::Style::default();
+    ["Helvetica", cjk].iter().filter_map(|base| pdf_view::sysfonts::font(&style, base)).collect()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn main() -> eframe::Result<()> {
@@ -131,6 +148,9 @@ fn main() -> eframe::Result<()> {
     settings::adopt_old_folder();
     // Cropped pictures written to web pages, e-books and Markdown are cut.
     apex_io::picture::set_decoder(|b| images::decode(b).map(|d| (d.width, d.height, d.rgba.to_vec())));
+    // Text the PDF editor adds in scripts Helvetica lacks (Chinese, Greek…)
+    // is drawn with a system font that has it, embedded.
+    apex_io::pdf::edit::textfont::set_font_source(pdf_text_fonts);
     // Commands (`apexdesk convert ...`, `apexdesk tui`) run without a window.
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(code) = cli::run(&args) {

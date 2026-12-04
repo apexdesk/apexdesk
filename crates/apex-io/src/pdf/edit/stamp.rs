@@ -2,7 +2,8 @@
 //! and diagonal watermarks, drawn into the pages' content (not as
 //! annotations, so they print and can't be moved or hidden).
 
-use super::appearance::{n, rgb, string, width};
+use super::appearance::{n, rgb};
+use super::textfont::TextFont;
 use super::{PdfDoc, deflate};
 use crate::pdf::obj::{Dict, Obj};
 
@@ -78,12 +79,20 @@ impl PdfDoc {
         let which: Vec<usize> = if which.is_empty() { (0..pages.len()).collect() } else { which.to_vec() };
         let last = last.unwrap_or(first + which.len().max(1) as u64 - 1);
         self.begin("pdf.undo.stamp");
-        let font = self.add(Obj::Dict(Dict::of(vec![
-            ("Type", Obj::name_of("Font")),
-            ("Subtype", Obj::name_of("Type1")),
-            ("BaseFont", Obj::name_of("Helvetica")),
-            ("Encoding", Obj::name_of("WinAnsiEncoding")),
-        ])));
+        // Text Helvetica can't show is drawn with an embedded font.
+        let tf = TextFont::for_text(self, &s.text);
+        let font = match tf.reference() {
+            Some(r) => r,
+            None => {
+                let f = self.add(Obj::Dict(Dict::of(vec![
+                    ("Type", Obj::name_of("Font")),
+                    ("Subtype", Obj::name_of("Type1")),
+                    ("BaseFont", Obj::name_of("Helvetica")),
+                    ("Encoding", Obj::name_of("WinAnsiEncoding")),
+                ])));
+                self.r(f)
+            }
+        };
         let gs = (s.place == Place::Diagonal).then(|| {
             self.add(Obj::Dict(Dict::of(vec![("Type", Obj::name_of("ExtGState")), ("ca", Obj::num_of(0.25)), ("CA", Obj::num_of(0.25))])))
         });
@@ -95,9 +104,9 @@ impl PdfDoc {
             let Some(&pn) = pages.get(i) else { continue };
             let Some(mut d) = self.dict(pn) else { continue };
             let mut res = self.resources(pn);
-            let fname = add_resource(self, &mut res, "Font", "ApxStamp", self.r(font));
+            let fname = add_resource(self, &mut res, "Font", "ApxStamp", font.clone());
             let gname = gs.map(|g| add_resource(self, &mut res, "ExtGState", "ApxStampGs", self.r(g)));
-            let body = self.stamp_content(pn, s, &s.text_for(num, last), &fname, gname.as_deref());
+            let body = self.stamp_content(pn, s, &s.text_for(num, last), &tf, &fname, gname.as_deref());
             let close = self.add(deflate(Dict::default(), format!("Q\n{body}").as_bytes()));
             let mut parts = match d.get("Contents").cloned() {
                 Some(Obj::Array(a)) => a,
@@ -114,11 +123,14 @@ impl PdfDoc {
             self.set(pn, Obj::Dict(d));
             num += 1;
         }
+        tf.finish(self);
         self.end();
         num
     }
 
-    fn stamp_content(&self, pn: u32, s: &Stamp, text: &str, font: &str, gs: Option<&str>) -> String {
+    fn stamp_content(&self, pn: u32, s: &Stamp, text: &str, tf: &TextFont, font: &str, gs: Option<&str>) -> String {
+        let width = |t: &str, bold: bool, size: f64| tf.width(t, bold, size);
+        let string = |t: &str| tf.string(t);
         let g = self.geom(pn);
         let (w, h) = (g.width, g.height);
         let u = g.upright();

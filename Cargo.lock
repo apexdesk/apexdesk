@@ -362,6 +362,7 @@ dependencies = [
  "apex-doc",
  "apex-fs",
  "apex-i18n",
+ "apex-pdf",
  "apex-sheet",
  "apex-slides",
  "argon2",

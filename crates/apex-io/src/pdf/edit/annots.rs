@@ -5,6 +5,7 @@
 
 use super::super::obj::{Dict, Obj};
 use super::appearance::{self as ap, n};
+use super::textfont::TextFont;
 use super::{Geom, PdfDoc, obj_text, text_obj};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -554,6 +555,12 @@ impl PdfDoc {
         let alpha = ((a.opacity - 1.0).abs() > 0.001).then_some(a.opacity as f64);
         let lw = a.width.max(0.1) as f64;
         let mut xobjects: Vec<(String, u32)> = Vec::new();
+        let stamp_text = if a.stamp.is_empty() { "DRAFT".to_string() } else { a.stamp.to_uppercase() };
+        let font = match a.kind {
+            Kind::FreeText => TextFont::for_text(self, &a.contents),
+            Kind::Stamp if a.picture.is_none() => TextFont::for_text(self, &stamp_text),
+            _ => TextFont::helvetica(),
+        };
         match a.kind {
             Kind::Highlight => {
                 blend = Some("Multiply");
@@ -611,9 +618,9 @@ impl PdfDoc {
                     s.push_str(&format!("{} RG {} w {} {} {} {} re S\n", ap::rgb(a.color), n(lw), n(lw / 2.0), n(lw / 2.0), n(w - lw), n(h - lw)));
                 }
                 let pad = 2.0 + lw;
-                let lines = ap::wrap(&a.contents, w - 2.0 * pad, a.font_size as f64, false);
+                let lines = font.wrap(&a.contents, w - 2.0 * pad, a.font_size as f64, false);
                 s.push_str(&format!("q 0 0 {} {} re W n\n", n(w), n(h)));
-                s.push_str(&ap::text_block(&lines, w, h, a.font_size as f64, a.color, pad, 0));
+                s.push_str(&ap::text_block_in(&font, &lines, w, h, a.font_size as f64, a.color, pad, 0));
                 s.push_str("Q\n");
             }
             Kind::Ink => {
@@ -669,21 +676,23 @@ impl PdfDoc {
                     xobjects.push(("Im0".into(), inum));
                     s.push_str(&format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", n(w), n(h)));
                 } else {
-                    let text = if a.stamp.is_empty() { "DRAFT".to_string() } else { a.stamp.to_uppercase() };
+                    let text = stamp_text;
                     let bw = 2.5_f64.max(h * 0.06);
                     s.push_str(&format!("{} RG {} w\n{}S\n", ap::rgb(a.color), n(bw), ap::rounded(bw, bw, w - bw, h - bw, h * 0.18)));
                     let mut size = (h * 0.55).max(4.0);
-                    let tw = ap::width(&text, true, size);
+                    let tw = font.width(&text, true, size);
                     if tw > w - 4.0 * bw {
                         size *= (w - 4.0 * bw) / tw;
                     }
-                    let tw = ap::width(&text, true, size);
-                    s.push_str(&format!("BT /{} {} Tf {} rg 1 0 0 1 {} {} Tm {} Tj ET\n", ap::HELV_BOLD, n(size), ap::rgb(a.color), n((w - tw) / 2.0), n((h - size * 0.72) / 2.0), ap::string(&text)));
+                    let tw = font.width(&text, true, size);
+                    s.push_str(&format!("BT /{} {} Tf {} rg 1 0 0 1 {} {} Tm {} Tj ET\n", font.name(true), n(size), ap::rgb(a.color), n((w - tw) / 2.0), n((h - size * 0.72) / 2.0), font.string(&text)));
                 }
             }
             _ => return,
         }
         let mut res = ap::resources(alpha, blend);
+        font.add_to(self, &mut res);
+        font.finish(self);
         if !xobjects.is_empty() {
             res.set("XObject", Obj::Dict(Dict(xobjects.iter().map(|(k, v)| (std::sync::Arc::from(k.as_str()), Obj::Ref(*v, 0))).collect())));
         }

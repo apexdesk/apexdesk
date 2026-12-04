@@ -19,6 +19,9 @@ apex-i18n.workspace = true
 apex-doc.workspace = true
 apex-slides.workspace = true
 apex-db.workspace = true
+# Fonts embedded (subset, Type0) for text the PDF editor adds in scripts
+# the standard fonts lack.
+apex-pdf.workspace = true
 miniz_oxide = "0.9"
 memchr = "2"
 # Password-protected Office files (MS-OFFCRYPTO) in OLE compound files.

@@ -26,6 +26,7 @@ pub mod outline;
 pub mod props;
 pub mod redact;
 pub mod stamp;
+pub mod textfont;
 mod write;
 
 pub use write::deflate;
@@ -728,3 +729,5 @@ mod tests_stamp;
 mod tests_circuit;
 #[cfg(test)]
 mod tests_dossier;
+#[cfg(test)]
+mod tests_textfont;

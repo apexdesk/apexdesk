@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use super::super::obj::{Dict, Obj};
 use super::annots::Picture;
 use super::appearance::{self as ap, n};
+use super::textfont::TextFont;
 use super::{PdfDoc, obj_text, text_obj};
 
 const READ_ONLY: i64 = 1;
@@ -415,6 +416,9 @@ impl PdfDoc {
             _ => value.to_string(),
         };
         let multiline = matches!(f.kind, FieldKind::Text { multiline: true, .. } | FieldKind::List { .. });
+        // The widgets' own resources: an embedded font when Helvetica
+        // can't show the value (whatever font /DA names).
+        let font = TextFont::for_text(self, &shown);
         for wg in &f.widgets {
             let Some(mut wd) = self.dict(wg.id) else { continue };
             let r = self.nums(wd.get("Rect").unwrap_or(&Obj::Null));
@@ -431,21 +435,21 @@ impl PdfDoc {
                 _ => (bw, bh, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
             };
             let size = if f.font_size > 0.0 { f.font_size as f64 } else if multiline { 10.0 } else { ((h - 4.0) * 0.75).clamp(4.0, 12.0) };
-            let lines = if multiline { ap::wrap(&shown, w - 4.0, size, false) } else { vec![shown.replace('\n', " ")] };
+            let lines = if multiline { font.wrap(&shown, w - 4.0, size, false) } else { vec![shown.replace('\n', " ")] };
             let mut s = String::from("/Tx BMC\nq 1 1 ");
             s.push_str(&format!("{} {} re W n\n", n(w - 2.0), n(h - 2.0)));
             let color = obj_text(&self.key(&wd, "DA")).split_whitespace().collect::<Vec<_>>().windows(4).find(|x| x[3] == "rg").map(|x| format!("{} {} {}", x[0], x[1], x[2]));
             let block = if multiline {
-                ap::text_block(&lines, w, h, size, 0, 2.0, f.align)
+                ap::text_block_in(&font, &lines, w, h, size, 0, 2.0, f.align)
             } else {
                 let l = lines.first().cloned().unwrap_or_default();
-                let tw = ap::width(&l, false, size);
+                let tw = font.width(&l, false, size);
                 let x = match f.align {
                     1 => (w - tw) / 2.0,
                     2 => w - 2.0 - tw,
                     _ => 2.0,
                 };
-                format!("BT /{} {} Tf 0 g 1 0 0 1 {} {} Tm {} Tj ET\n", ap::HELV, n(size), n(x), n((h - size * 0.72) / 2.0), ap::string(&l))
+                format!("BT /{} {} Tf 0 g 1 0 0 1 {} {} Tm {} Tj ET\n", font.name(false), n(size), n(x), n((h - size * 0.72) / 2.0), font.string(&l))
             };
             let block = match color {
                 Some(c) => block.replacen(" 0 g ", &format!(" {c} rg "), 1).replacen(" 0 rg\n", &format!(" {c} rg\n"), 1),
@@ -453,11 +457,14 @@ impl PdfDoc {
             };
             s.push_str(&block);
             s.push_str("Q\nEMC\n");
-            let form = ap::form(w, h, m, s.as_bytes(), ap::resources(None, None));
+            let mut res = ap::resources(None, None);
+            font.add_to(self, &mut res);
+            let form = ap::form(w, h, m, s.as_bytes(), res);
             let fnum = self.add(form);
             wd.set("AP", Obj::Dict(Dict::of(vec![("N", Obj::Ref(fnum, 0))])));
             self.set(wg.id, Obj::Dict(wd));
         }
+        font.finish(self);
     }
 
     /// Adds an empty signature field showing `look` at `rect` (points
@@ -481,8 +488,11 @@ impl PdfDoc {
             ("Rect", Obj::Array(user.iter().map(|v| Obj::Real(ap::round(*v))).collect())),
             ("P", Obj::Ref(pn, 0)),
         ]);
-        let (content, xobjects) = self.sig_look(look, w, h);
+        let font = TextFont::for_text(self, &look.lines.join("\n"));
+        let (content, xobjects) = self.sig_look(look, w, h, &font);
         let mut res = ap::resources(None, None);
+        font.add_to(self, &mut res);
+        font.finish(self);
         if !xobjects.is_empty() {
             res.set("XObject", Obj::Dict(Dict(xobjects.iter().map(|(k, v)| (std::sync::Arc::from(k.as_str()), Obj::Ref(*v, 0))).collect())));
         }
@@ -527,7 +537,7 @@ impl PdfDoc {
 
     /// A signature's look: picture or strokes on the left (or all the
     /// box without text), the lines on the right.
-    fn sig_look(&mut self, look: &SigLook, w: f64, h: f64) -> (String, Vec<(String, u32)>) {
+    fn sig_look(&mut self, look: &SigLook, w: f64, h: f64, font: &TextFont) -> (String, Vec<(String, u32)>) {
         let mut s = String::new();
         let mut xobjects = Vec::new();
         let has_mark = look.picture.is_some() || !look.ink.is_empty();
@@ -573,9 +583,9 @@ impl PdfDoc {
         }
         if !look.lines.is_empty() {
             let tw = w - mark_w;
-            let longest = look.lines.iter().map(|l| ap::width(l, false, 10.0)).fold(1.0, f64::max);
+            let longest = look.lines.iter().map(|l| font.width(l, false, 10.0)).fold(1.0, f64::max);
             let size = (10.0 * (tw - 6.0) / longest).min((h - 4.0) / (look.lines.len() as f64 * 1.15)).clamp(3.0, 14.0);
-            let block = ap::text_block(&look.lines, tw, h, size, look.color, 3.0, 0);
+            let block = ap::text_block_in(font, &look.lines, tw, h, size, look.color, 3.0, 0);
             s.push_str(&format!("q 1 0 0 1 {} 0 cm\n{block}Q\n", n(mark_w)));
         }
         (s, xobjects)
