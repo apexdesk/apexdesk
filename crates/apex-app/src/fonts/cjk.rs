@@ -1,13 +1,14 @@
 //! Fallback fonts for Chinese, Japanese and Korean text. A system CJK font
 //! weighs 15-20 MB, so one is only loaded when the interface language is
-//! CJK or CJK text shows up. One Han character is drawn differently in
+//! CJK or CJK text shows up, and its bold face only once bold text is
+//! laid out too. One Han character is drawn differently in
 //! China, Taiwan, Japan and Korea, so the face follows the interface
 //! language, then the system's, then the scripts in the text. Arabic,
 //! Hebrew, Thai and Devanagari text gets a fallback font the same way.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{FontData, FontDefinitions};
@@ -67,13 +68,23 @@ impl Region {
         const PAN: [&str; 3] = ["notosanscjk-regular.ttc", "sourcehansans-regular.ttc", "notosanscjk-vf.ttc"];
         match self {
             Region::Sc => &["msyh.ttc", "deng.ttf", "simsun.ttc", "simhei.ttf", "pingfang.ttc", "hiragino sans gb.ttc", "hiragino sans gb w3.ttc", "stheiti light.ttc", "stheiti medium.ttc",
-                PAN[0], "notosanscjksc-regular.otf", "notosanssc-regular.otf", "notosanssc-regular.ttf", "sourcehansanssc-regular.otf", PAN[1], "wqy-microhei.ttc", "wqy-zenhei.ttc", "droidsansfallbackfull.ttf", "droidsansfallback.ttf", PAN[2]],
+                PAN[0], "notosanscjksc-regular.otf", "notosanssc-regular.otf", "notosanssc-regular.ttf", "sourcehansanssc-regular.otf", "sourcehansanscn-regular.otf", PAN[1], "wqy-microhei.ttc", "wqy-zenhei.ttc", "droidsansfallbackfull.ttf", "droidsansfallback.ttf", PAN[2]],
             Region::Tc => &["msjh.ttc", "mingliu.ttc", "pingfang.ttc", "stheiti light.ttc", "stheiti medium.ttc",
-                PAN[0], "notosanscjktc-regular.otf", "notosanstc-regular.otf", "notosanstc-regular.ttf", "sourcehansanstc-regular.otf", PAN[1], "uming.ttc", "wqy-microhei.ttc", "wqy-zenhei.ttc", PAN[2]],
+                PAN[0], "notosanscjktc-regular.otf", "notosanstc-regular.otf", "notosanstc-regular.ttf", "sourcehansanstc-regular.otf", "sourcehansanstw-regular.otf", "notosanscjkhk-regular.otf", "notosanshk-regular.otf", "sourcehansanshk-regular.otf", PAN[1], "uming.ttc", "wqy-microhei.ttc", "wqy-zenhei.ttc", PAN[2]],
             Region::Jp => &["yugothr.ttc", "yugothm.ttc", "meiryo.ttc", "msgothic.ttc", "ヒラギノ角ゴシック w3.ttc", "ヒラギノ角ゴ pron w3.otf", "hiragino sans w3.ttc", "osaka.ttf",
-                PAN[0], "notosanscjkjp-regular.otf", "notosansjp-regular.otf", "notosansjp-regular.ttf", "sourcehansansjp-regular.otf", PAN[1], "ipaexg.ttf", "ipagp.ttf", "ipag.ttf", "vl-pgothic-regular.ttf", "vl-gothic-regular.ttf", "takaopgothic.ttf", PAN[2]],
+                PAN[0], "notosanscjkjp-regular.otf", "notosansjp-regular.otf", "notosansjp-regular.ttf", "sourcehansansjp-regular.otf", "haranoajigothic-regular.otf", PAN[1], "ipaexg.ttf", "ipagp.ttf", "ipag.ttf", "vl-pgothic-regular.ttf", "vl-gothic-regular.ttf", "takaopgothic.ttf", PAN[2]],
             Region::Kr => &["malgun.ttf", "gulim.ttc", "applesdgothicneo.ttc", "applegothic.ttf",
-                PAN[0], "notosanscjkkr-regular.otf", "notosanskr-regular.otf", "notosanskr-regular.ttf", "sourcehansanskr-regular.otf", PAN[1], "nanumgothic.ttf", "nanumbarungothic.ttf", "undotum.ttf", PAN[2]],
+                PAN[0], "notosanscjkkr-regular.otf", "notosanskr-regular.otf", "notosanskr-regular.ttf", "sourcehansanskr-regular.otf", "sourcehansansk-regular.otf", PAN[1], "nanumgothic.ttf", "nanumbarungothic.ttf", "undotum.ttf", PAN[2]],
+        }
+    }
+
+    /// Languages to ask fontconfig for.
+    fn fc_langs(self) -> &'static [&'static str] {
+        match self {
+            Region::Sc => &["zh-cn"],
+            Region::Tc => &["zh-tw", "zh-hk"],
+            Region::Jp => &["ja"],
+            Region::Kr => &["ko"],
         }
     }
 
@@ -90,7 +101,8 @@ impl Region {
 
 /// Font files the system gives a region's language, lowercase: on Android
 /// its font configuration names them, as phone makers ship their own CJK
-/// fonts (MiSans, HarmonyOS Sans, OPPO Sans...) under their own names.
+/// fonts (MiSans, HarmonyOS Sans, OPPO Sans...) under their own names; on
+/// Linux fontconfig's `fc-match` says which font it picks for the language.
 fn system_files(region: Region) -> &'static [String] {
     static FILES: std::sync::OnceLock<[Vec<String>; 4]> = std::sync::OnceLock::new();
     let files = FILES.get_or_init(|| {
@@ -106,10 +118,49 @@ fn system_files(region: Region) -> &'static [String] {
                     }
                 }
             }
+        } else if cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))) {
+            for (i, r) in REGIONS.iter().enumerate() {
+                for lang in r.fc_langs() {
+                    let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{file}\n", &format!(":lang={lang}")]).output() else { continue };
+                    for f in fc_files(&String::from_utf8_lossy(&o.stdout)) {
+                        if o.status.success() && !out[i].contains(&f) {
+                            out[i].push(f);
+                        }
+                    }
+                }
+            }
         }
         out
     });
     &files[REGIONS.iter().position(|x| *x == region).unwrap_or(0)]
+}
+
+/// The lowercase file names `fc-match -f '%{file}\n'` printed.
+fn fc_files(out: &str) -> Vec<String> {
+    out.lines().filter_map(|l| Path::new(l.trim()).file_name()?.to_str().map(str::to_lowercase)).filter(|f| !f.is_empty()).collect()
+}
+
+/// Regular font files whose names say they are for `region` (NotoSerifSC,
+/// SourceHanSansCN, wqy-zenhei...), for fonts no list knows: their glyphs
+/// are checked before use.
+fn named_for(region: Region, paths: &[PathBuf]) -> Vec<String> {
+    let hints: &[&str] = match region {
+        Region::Sc => &["sc", "cn", "hans", "gb", "wqy"],
+        Region::Tc => &["tc", "tw", "hk", "hant", "big5"],
+        Region::Jp => &["jp", "ja"],
+        Region::Kr => &["kr", "ko"],
+    };
+    let cjk = ["cjk", "han", "hei", "song", "ming", "kai", "gothic", "mincho", "wqy", "noto"];
+    let heavy = ["bold", "black", "heavy", "light", "thin", "medium", "semi", "extra", "italic"];
+    paths
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_lowercase))
+        .filter(|f| {
+            let stem = f.rsplit_once('.').map_or(f.as_str(), |(s, _)| s);
+            let base = stem.split(['-', '_']).next().unwrap_or(stem);
+            cjk.iter().any(|c| stem.contains(c)) && !heavy.iter().any(|h| stem.contains(h)) && hints.iter().any(|h| base.ends_with(h) || stem.split(['-', '_', ' ']).any(|w| w == *h))
+        })
+        .collect()
 }
 
 /// The font files of the CJK families in an Android font configuration
@@ -169,6 +220,17 @@ pub fn note_text(s: &str) {
     }
 }
 
+/// Whether bold text has been laid out.
+static BOLD: AtomicBool = AtomicBool::new(false);
+
+/// Notes that bold text is laid out, so that the CJK fonts' bold faces
+/// are loaded once CJK text shows. Cheap.
+pub fn note_bold() {
+    if !BOLD.load(Ordering::Relaxed) {
+        BOLD.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Region of the loaded fonts.
@@ -178,12 +240,15 @@ struct State {
     failed: u8,
     /// Names of the loaded fonts in the font definitions.
     names: Vec<String>,
-    /// Bold faces of loaded fonts (other scripts): (regular, bold) names.
+    /// Bold faces of loaded fonts: (regular, bold) names.
     bold: Vec<(String, String)>,
+    /// Loaded CJK fonts (name, file), and whether their bold faces were.
+    cjk: Vec<(String, PathBuf)>,
+    cjk_bold: bool,
 }
 
 fn state() -> &'static Mutex<State> {
-    static S: Mutex<State> = Mutex::new(State { region: None, covered: 0, failed: 0, names: Vec::new(), bold: Vec::new() });
+    static S: Mutex<State> = Mutex::new(State { region: None, covered: 0, failed: 0, names: Vec::new(), bold: Vec::new(), cjk: Vec::new(), cjk_bold: false });
     &S
 }
 
@@ -195,7 +260,11 @@ fn wanted() -> (Option<Region>, u8) {
 pub(super) fn pending() -> bool {
     let (ui, seen) = wanted();
     let Ok(st) = state().lock() else { return false };
-    (ui.is_some() && ui != st.region) || (seen | ui.map_or(0, Region::scripts)) & !(st.covered | st.failed) != 0
+    (ui.is_some() && ui != st.region) || (seen | ui.map_or(0, Region::scripts)) & !(st.covered | st.failed) != 0 || wants_bold(&st)
+}
+
+fn wants_bold(st: &State) -> bool {
+    !st.cjk_bold && !st.cjk.is_empty() && BOLD.load(Ordering::Relaxed)
 }
 
 /// Loads the CJK fonts the interface language and the text seen need (or
@@ -220,7 +289,7 @@ pub(super) fn update(defs: &mut FontDefinitions, paths: &[PathBuf]) -> bool {
     }
     let mut missing = (seen | ui.map_or(0, Region::scripts)) & !(st.covered | st.failed);
     if missing == 0 {
-        return changed;
+        return load_bold(defs, &mut st, paths) || changed;
     }
     let region = if missing & CJK != 0 { *st.region.get_or_insert_with(|| guess(seen)) } else { st.region.unwrap_or_else(|| guess(seen)) };
     let by_name: HashMap<String, &PathBuf> = paths.iter().filter_map(|p| Some((p.file_name()?.to_str()?.to_lowercase(), p))).collect();
@@ -239,9 +308,15 @@ pub(super) fn update(defs: &mut FontDefinitions, paths: &[PathBuf]) -> bool {
                 _ => region,
             };
             let order = [region, own].into_iter().chain(REGIONS);
+            let mut seen_files = Vec::new();
             order
-                .flat_map(|r| system_files(r).iter().map(String::as_str).chain(r.files().iter().copied()))
-                .filter_map(|f| by_name.get(f).copied())
+                .flat_map(|r| system_files(r).iter().cloned().chain(r.files().iter().map(|f| f.to_string())).chain(named_for(r, paths)))
+                .filter(|f| {
+                    let new = !seen_files.contains(f);
+                    seen_files.push(f.clone());
+                    new
+                })
+                .filter_map(|f| by_name.get(&f).copied())
                 .collect()
         };
         let found = files.into_iter().find_map(|p| {
@@ -284,12 +359,76 @@ pub(super) fn update(defs: &mut FontDefinitions, paths: &[PathBuf]) -> bool {
             st.names.push(b.clone());
             st.bold.push((name.clone(), b));
         }
+        if bit & CJK != 0 {
+            st.cjk.push((name.clone(), path.clone()));
+            st.cjk_bold = false;
+        }
         st.names.push(name);
         st.covered |= covers;
         missing &= !covers;
         changed = true;
     }
+    load_bold(defs, &mut st, paths) || changed
+}
+
+/// Loads the bold faces of the loaded CJK fonts once bold text is laid
+/// out, and puts each before its regular face in the bold families.
+fn load_bold(defs: &mut FontDefinitions, st: &mut State, paths: &[PathBuf]) -> bool {
+    if !wants_bold(st) {
+        return false;
+    }
+    st.cjk_bold = true;
+    let by_name: HashMap<String, &PathBuf> = paths.iter().filter_map(|p| Some((p.file_name()?.to_str()?.to_lowercase(), p))).collect();
+    let region = st.region.unwrap_or(Region::Sc);
+    let mut changed = false;
+    for (name, path) in st.cjk.clone() {
+        let Some(b) = cjk_bold_file(&path).and_then(|f| by_name.get(&f).copied()) else { continue };
+        let index = face_index(b, region);
+        let bold = format!("cjk:{}#{index}", b.display());
+        if st.names.contains(&bold) {
+            continue;
+        }
+        let Ok(bytes) = apex_fs::read(b) else { continue };
+        if coverage(&bytes, index) & CJK == 0 {
+            continue;
+        }
+        let mut fd = FontData::from_owned(bytes);
+        fd.index = index;
+        defs.font_data.insert(bold.clone(), Arc::new(fd));
+        for (family, chain) in defs.families.iter_mut() {
+            if is_bold(family) && !chain.contains(&bold) {
+                let at = chain.iter().position(|n| *n == name).unwrap_or(chain.len());
+                chain.insert(at, bold.clone());
+            }
+        }
+        st.names.push(bold.clone());
+        st.bold.push((name, bold));
+        changed = true;
+    }
     changed
+}
+
+/// File name of the bold face of a CJK font file (Windows ones have their
+/// own names; Noto and Source Han ones end in -Bold), lowercase.
+fn cjk_bold_file(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.to_lowercase();
+    const KNOWN: &[(&str, &str)] = &[
+        ("msyh.ttc", "msyhbd.ttc"),
+        ("msjh.ttc", "msjhbd.ttc"),
+        ("deng.ttf", "dengb.ttf"),
+        ("malgun.ttf", "malgunbd.ttf"),
+        ("yugothr.ttc", "yugothb.ttc"),
+        ("yugothm.ttc", "yugothb.ttc"),
+        ("meiryo.ttc", "meiryob.ttc"),
+        ("nanumgothic.ttf", "nanumgothicbold.ttf"),
+        ("hiragino sans gb w3.ttc", "hiragino sans gb w6.ttc"),
+        ("hiragino sans w3.ttc", "hiragino sans w6.ttc"),
+        ("ヒラギノ角ゴシック w3.ttc", "ヒラギノ角ゴシック w6.ttc"),
+    ];
+    if let Some((_, b)) = KNOWN.iter().find(|(r, _)| *r == name) {
+        return Some(b.to_string());
+    }
+    name.contains("-regular.").then(|| name.replace("-regular.", "-bold."))
 }
 
 /// Whether a family of the font definitions is a bold one (`fonts::FACES`
@@ -395,6 +534,29 @@ mod tests {
                 (Region::Jp, "notosanscjk-regular.ttc".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn reads_fc_match_output() {
+        let out = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc\n/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Regular.otf\n\n";
+        assert_eq!(fc_files(out), ["notosanscjk-regular.ttc", "sourcehansanscn-regular.otf"]);
+        assert!(fc_files("").is_empty());
+    }
+
+    #[test]
+    fn finds_fonts_by_region_in_the_name() {
+        let paths: Vec<PathBuf> = ["/f/SourceHanSerifCN-Regular.otf", "/f/SourceHanSerifCN-Bold.otf", "/f/NotoSerifTC-Regular.otf", "/f/DejaVuSans.ttf", "/f/MyKaiGB.ttf"].iter().map(PathBuf::from).collect();
+        assert_eq!(named_for(Region::Sc, &paths), ["sourcehanserifcn-regular.otf", "mykaigb.ttf"]);
+        assert_eq!(named_for(Region::Tc, &paths), ["notoseriftc-regular.otf"]);
+        assert!(named_for(Region::Kr, &paths).is_empty());
+    }
+
+    #[test]
+    fn names_cjk_bold_files() {
+        assert_eq!(cjk_bold_file(Path::new("C:/Windows/Fonts/msyh.ttc")).as_deref(), Some("msyhbd.ttc"));
+        assert_eq!(cjk_bold_file(Path::new("/usr/share/fonts/NotoSansCJK-Regular.ttc")).as_deref(), Some("notosanscjk-bold.ttc"));
+        assert_eq!(cjk_bold_file(Path::new("/f/SourceHanSansSC-Regular.otf")).as_deref(), Some("sourcehansanssc-bold.otf"));
+        assert_eq!(cjk_bold_file(Path::new("/f/NotoSansCJK-VF.ttc")), None);
     }
 
     #[test]

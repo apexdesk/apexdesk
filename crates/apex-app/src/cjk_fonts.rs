@@ -53,8 +53,26 @@ const KNOWN: &[(&str, Script, bool)] = &[
     ("stsong", Script::Simplified, false),
     ("fangsong", Script::Simplified, false),
     ("仿宋", Script::Simplified, false),
+    ("fangsong_gb2312", Script::Simplified, false),
+    ("仿宋_gb2312", Script::Simplified, false),
     ("kaiti", Script::Simplified, false),
     ("楷体", Script::Simplified, false),
+    ("kaiti_gb2312", Script::Simplified, false),
+    ("楷体_gb2312", Script::Simplified, false),
+    ("youyuan", Script::Simplified, true),
+    ("幼圆", Script::Simplified, true),
+    ("lisu", Script::Simplified, false),
+    ("隶书", Script::Simplified, false),
+    ("华文宋体", Script::Simplified, false),
+    ("stkaiti", Script::Simplified, false),
+    ("华文楷体", Script::Simplified, false),
+    ("stfangsong", Script::Simplified, false),
+    ("华文仿宋", Script::Simplified, false),
+    ("华文黑体", Script::Simplified, true),
+    ("stxihei", Script::Simplified, true),
+    ("华文细黑", Script::Simplified, true),
+    ("思源黑体", Script::Simplified, true),
+    ("思源宋体", Script::Simplified, false),
     ("simhei", Script::Simplified, true),
     ("黑体", Script::Simplified, true),
     ("microsoft yahei", Script::Simplified, true),
@@ -70,6 +88,9 @@ const KNOWN: &[(&str, Script, bool)] = &[
     ("細明體", Script::Traditional, false),
     ("mingliu_hkscs", Script::Traditional, false),
     ("songti tc", Script::Traditional, false),
+    ("dfkai-sb", Script::Traditional, false),
+    ("標楷體", Script::Traditional, false),
+    ("标楷体", Script::Traditional, false),
     ("microsoft jhenghei", Script::Traditional, true),
     ("微軟正黑體", Script::Traditional, true),
     ("pingfang tc", Script::Traditional, true),
@@ -102,6 +123,18 @@ fn candidates(script: Script, sans: bool) -> &'static [&'static str] {
         (Script::Traditional, true) => &["noto sans cjk tc", "noto sans tc", "noto sans cjk hk", "microsoft jhenghei", "pingfang tc"],
         (Script::Korean, false) => &["noto serif cjk kr", "noto serif kr", "un batang", "nanummyeongjo", "batang", "applemyungjo"],
         (Script::Korean, true) => &["noto sans cjk kr", "noto sans kr", "nanumgothic", "un dotum", "malgun gothic", "gulim", "apple sd gothic neo"],
+    }
+}
+
+/// Installed fonts for a brush (kai) or fangsong font, best first; the
+/// script's serif fonts come after them (fangsong is half song, half kai).
+fn styled(name: &str) -> &'static [&'static str] {
+    if ["kai", "楷"].iter().any(|k| name.contains(k)) {
+        &["kaiti", "stkaiti", "kaiti sc", "楷体", "ar pl ukai cn", "ar pl ukai tw", "ar pl kaitim gb", "dfkai-sb", "biaukai", "fangsong", "stfangsong"]
+    } else if ["fangsong", "仿宋"].iter().any(|k| name.contains(k)) {
+        &["fangsong", "stfangsong", "仿宋"]
+    } else {
+        &[]
     }
 }
 
@@ -202,6 +235,9 @@ fn find(families: &[String], name: &str, script: Script) -> Option<String> {
     };
     // The script's fonts of the same look, then of the other look, then
     // any CJK font (all have the common ideographs).
+    if let Some(f) = styled(name).iter().find_map(|c| get(c)) {
+        return Some(f);
+    }
     let order = [(script, sans), (script, !sans)];
     let others = [Script::Japanese, Script::Simplified, Script::Traditional, Script::Korean].into_iter().filter(|s| *s != script).flat_map(|s| [(s, sans), (s, !sans)]);
     order.into_iter().chain(others).flat_map(|(s, b)| candidates(s, b).iter()).find_map(|c| get(c))
@@ -214,7 +250,15 @@ pub fn stand_in(name: &str) -> Option<String> {
     if name.is_ascii() && !KNOWN.iter().any(|k| k.0 == key) {
         return None;
     }
-    installed(Some(name), None).filter(|f| f.to_lowercase() != key)
+    installed(Some(name), Some(default_lang())).filter(|f| f.to_lowercase() != key)
+}
+
+/// `stand_in` among the installed `families`, for a lowercase name.
+pub(crate) fn stand_in_among(families: &[String], key: &str) -> Option<String> {
+    if key.is_empty() || key.starts_with('+') || (key.is_ascii() && !KNOWN.iter().any(|k| k.0 == key)) {
+        return None;
+    }
+    find(families, key, script_of_lang(Some(default_lang()))).filter(|f| f.to_lowercase() != key)
 }
 
 /// The font for Asian text in `name` (language `lang`), if one is
@@ -241,5 +285,18 @@ mod tests {
         assert_eq!(script_of_lang(Some("zh-TW")), Script::Traditional);
         assert!(is_cjk_font("宋体") && is_cjk_font("SimHei") && is_cjk_font("Noto Sans CJK SC") && is_cjk_font("ＭＳ 明朝"));
         assert!(!is_cjk_font("Calibri") && !is_cjk_font("Times New Roman") && !is_cjk_font(""));
+    }
+
+    #[test]
+    fn chinese_office_fonts() {
+        let fams: Vec<String> = ["Noto Sans CJK SC", "Noto Serif CJK SC", "AR PL UKai CN", "Liberation Serif"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(find(&fams, "楷体_gb2312", Script::Japanese).as_deref(), Some("AR PL UKai CN"));
+        assert_eq!(find(&fams, "仿宋", Script::Japanese).as_deref(), Some("Noto Serif CJK SC"));
+        assert_eq!(find(&fams, "幼圆", Script::Japanese).as_deref(), Some("Noto Sans CJK SC"));
+        assert_eq!(find(&fams, "华文宋体", Script::Japanese).as_deref(), Some("Noto Serif CJK SC"));
+        assert_eq!(find(&fams, "思源黑体", Script::Japanese).as_deref(), Some("Noto Sans CJK SC"));
+        assert_eq!(stand_in_among(&fams, "隶书").as_deref(), Some("Noto Serif CJK SC"));
+        assert_eq!(stand_in_among(&fams, "calibri"), None);
+        assert_eq!(stand_in_among(&fams, "noto sans cjk sc"), None);
     }
 }

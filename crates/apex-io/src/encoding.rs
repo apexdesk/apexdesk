@@ -1,7 +1,9 @@
 //! Character encodings of CSV and text files: the ones found in offices
 //! (UTF-8 with or without a byte order mark, UTF-16, Windows-1252, the
-//! MS-DOS code page 850 of old exports, ISO-8859-1 and -15), their
-//! detection, and reading and writing text in them.
+//! MS-DOS code page 850 of old exports, ISO-8859-1 and -15, and the
+//! Chinese, Japanese and Korean ones of Windows: GBK, GB18030, Big5,
+//! Shift_JIS, EUC-KR), their detection, and reading and writing text in
+//! them.
 
 /// An encoding a text file can be read or written in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -14,10 +16,31 @@ pub enum Encoding {
     Cp850,
     Latin1,
     Latin9,
+    /// Simplified Chinese (code page 936); read as GB18030, its superset.
+    Gbk,
+    Gb18030,
+    /// Traditional Chinese (code page 950).
+    Big5,
+    ShiftJis,
+    EucKr,
 }
 
 impl Encoding {
-    pub const ALL: [Encoding; 8] = [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be, Encoding::Cp1252, Encoding::Cp850, Encoding::Latin1, Encoding::Latin9];
+    pub const ALL: [Encoding; 13] = [
+        Encoding::Utf8,
+        Encoding::Utf8Bom,
+        Encoding::Utf16Le,
+        Encoding::Utf16Be,
+        Encoding::Cp1252,
+        Encoding::Cp850,
+        Encoding::Latin1,
+        Encoding::Latin9,
+        Encoding::Gbk,
+        Encoding::Gb18030,
+        Encoding::Big5,
+        Encoding::ShiftJis,
+        Encoding::EucKr,
+    ];
 
     /// The name saved in settings and given on the command line.
     pub fn key(self) -> &'static str {
@@ -30,6 +53,11 @@ impl Encoding {
             Encoding::Cp850 => "cp850",
             Encoding::Latin1 => "iso-8859-1",
             Encoding::Latin9 => "iso-8859-15",
+            Encoding::Gbk => "gbk",
+            Encoding::Gb18030 => "gb18030",
+            Encoding::Big5 => "big5",
+            Encoding::ShiftJis => "shift_jis",
+            Encoding::EucKr => "euc-kr",
         }
     }
 
@@ -45,6 +73,11 @@ impl Encoding {
             "cp850" | "ibm850" | "850" | "dos" | "oem" => Encoding::Cp850,
             "iso-8859-1" | "latin1" | "latin-1" | "iso8859-1" => Encoding::Latin1,
             "iso-8859-15" | "latin9" | "latin-9" | "iso8859-15" => Encoding::Latin9,
+            "gbk" | "gb2312" | "cp936" | "936" | "euc-cn" | "x-gbk" => Encoding::Gbk,
+            "gb18030" | "54936" => Encoding::Gb18030,
+            "big5" | "big-5" | "cp950" | "950" | "big5-hkscs" => Encoding::Big5,
+            "shift-jis" | "sjis" | "cp932" | "932" | "windows-31j" | "ms932" => Encoding::ShiftJis,
+            "euc-kr" | "euckr" | "cp949" | "949" | "uhc" | "ks-c-5601-1987" => Encoding::EucKr,
             _ => return None,
         })
     }
@@ -60,12 +93,33 @@ impl Encoding {
             Encoding::Cp850 => "DOS 850",
             Encoding::Latin1 => "ISO-8859-1",
             Encoding::Latin9 => "ISO-8859-15",
+            Encoding::Gbk => "GBK (简体中文)",
+            Encoding::Gb18030 => "GB18030 (简体中文)",
+            Encoding::Big5 => "Big5 (繁體中文)",
+            Encoding::ShiftJis => "Shift_JIS (日本語)",
+            Encoding::EucKr => "EUC-KR (한국어)",
         }
+    }
+
+    /// The multibyte encoding of encoding_rs behind a CJK one.
+    fn multibyte(self) -> Option<&'static encoding_rs::Encoding> {
+        Some(match self {
+            Encoding::Gbk => encoding_rs::GBK,
+            Encoding::Gb18030 => encoding_rs::GB18030,
+            Encoding::Big5 => encoding_rs::BIG5,
+            Encoding::ShiftJis => encoding_rs::SHIFT_JIS,
+            Encoding::EucKr => encoding_rs::EUC_KR,
+            _ => return None,
+        })
     }
 
     /// The text of `data`, without the byte order mark if it has one.
     /// Bytes that are not valid in the encoding become U+FFFD.
     pub fn decode(self, data: &[u8]) -> String {
+        // (encoding_rs reads GBK as GB18030.)
+        if let Some(m) = self.multibyte() {
+            return m.decode_without_bom_handling(data).0.into_owned();
+        }
         match self {
             Encoding::Utf8 | Encoding::Utf8Bom => String::from_utf8_lossy(data.strip_prefix(UTF8_BOM).unwrap_or(data)).into_owned(),
             Encoding::Utf16Le | Encoding::Utf16Be => {
@@ -87,6 +141,9 @@ impl Encoding {
     /// UTF-16; and how many characters the encoding has no room for
     /// (written as `?`).
     pub fn encode(self, text: &str) -> (Vec<u8>, usize) {
+        if let Some(m) = self.multibyte() {
+            return encode_multibyte(m, text);
+        }
         match self {
             Encoding::Utf8 => (text.as_bytes().to_vec(), 0),
             Encoding::Utf8Bom => ([UTF8_BOM, text.as_bytes()].concat(), 0),
@@ -138,6 +195,61 @@ impl Encoding {
 }
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
+/// `text` in a multibyte encoding, characters it lacks as `?`; and how
+/// many those were.
+fn encode_multibyte(e: &'static encoding_rs::Encoding, text: &str) -> (Vec<u8>, usize) {
+    let mut enc = e.new_encoder();
+    let mut out = Vec::with_capacity(text.len() * 2);
+    let (mut rest, mut lost) = (text, 0);
+    loop {
+        let need = enc.max_buffer_length_from_utf8_without_replacement(rest.len()).unwrap_or(rest.len() * 4 + 16).max(16);
+        let start = out.len();
+        out.resize(start + need, 0);
+        let (res, read, written) = enc.encode_from_utf8_without_replacement(rest, &mut out[start..], true);
+        out.truncate(start + written);
+        rest = &rest[read..];
+        match res {
+            encoding_rs::EncoderResult::InputEmpty => return (out, lost),
+            encoding_rs::EncoderResult::Unmappable(_) => {
+                lost += 1;
+                out.push(b'?');
+            }
+            encoding_rs::EncoderResult::OutputFull => {}
+        }
+    }
+}
+
+/// How much `data` reads as Chinese in a two-byte encoding: the share of
+/// its non-ASCII characters that are Chinese ones, if it decodes without
+/// errors (but a character cut at the end), has two Chinese characters or
+/// more, and enough of them have both bytes high (Western text read so
+/// pairs an accented letter with the next ASCII one). With their count.
+fn chinese_share(data: &[u8], e: Encoding, min_high: f64) -> Option<(f64, usize)> {
+    let text = e.decode(data);
+    let text = text.strip_suffix('\u{FFFD}').unwrap_or(&text);
+    if text.contains('\u{FFFD}') {
+        return None;
+    }
+    let (mut han, mut other) = (0usize, 0usize);
+    for c in text.chars().filter(|c| !c.is_ascii()) {
+        match c as u32 {
+            0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF => han += 1,
+            _ => other += 1,
+        }
+    }
+    let (mut pairs, mut high, mut i) = (0usize, 0usize, 0);
+    while i < data.len() {
+        if data[i] >= 0x81 {
+            pairs += 1;
+            high += usize::from(data.get(i + 1).is_some_and(|b| *b >= 0x80));
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    (han >= 2 && han as f64 >= 0.9 * (han + other) as f64 && high as f64 >= min_high * pairs as f64).then(|| (han as f64 / (han + other) as f64, han))
+}
 
 /// Windows-1252 from 0x80 to 0x9F (the five unassigned bytes stay C1).
 const CP1252_80: [u16; 32] = [
@@ -219,7 +331,23 @@ pub fn detect(data: &[u8]) -> Encoding {
             best = (score, enc);
         }
     }
-    best.1
+    // Chinese text in GBK or Big5 when it reads as Chinese and better than
+    // as any Western encoding (Big5 has trail bytes below 0x80 more often).
+    let mut chinese: Option<(f64, Encoding)> = None;
+    for (enc, min_high) in [(Encoding::Gbk, 0.5), (Encoding::Big5, 0.3)] {
+        if let Some((share, han)) = chinese_share(data, enc, min_high)
+            && han as i64 * 4 > best.0
+            && chinese.is_none_or(|(s, _)| share > s)
+        {
+            chinese = Some((share, enc));
+        }
+    }
+    match chinese {
+        // Characters only GB18030 has: keep them when saving.
+        Some((_, Encoding::Gbk)) if Encoding::Gbk.encode(&Encoding::Gbk.decode(data)).1 > 0 => Encoding::Gb18030,
+        Some((_, e)) => e,
+        None => best.1,
+    }
 }
 
 /// How much a character read from a high byte looks like real text (a
@@ -242,6 +370,10 @@ mod tests {
     fn round_trips() {
         let text = "Año, café; niño – 20 €";
         for enc in Encoding::ALL {
+            assert_eq!(Encoding::from_key(enc.key()), Some(enc));
+            if enc.multibyte().is_some() {
+                continue;
+            }
             let (bytes, lost) = enc.encode(text);
             let back = enc.decode(&bytes);
             // No dash in the ISO and DOS ones, no € in two of them.
@@ -261,7 +393,7 @@ mod tests {
     #[test]
     fn detection() {
         let spanish = "Descripción;Año;Señal\nCamión;2024;Sí\n";
-        for enc in Encoding::ALL {
+        for enc in Encoding::ALL.into_iter().filter(|e| e.multibyte().is_none()) {
             let (bytes, _) = enc.encode(spanish);
             let got = detect(&bytes);
             let want = match enc {
@@ -278,5 +410,30 @@ mod tests {
         let bare: Vec<u8> = "Nombre;Edad\nAna;30\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(detect(&bare), Encoding::Utf16Le);
         assert_eq!(detect(b"plain ascii"), Encoding::Utf8);
+        // Western text whose accented letters pair up with the next letter
+        // as GBK and Big5 codes.
+        assert_eq!(detect(&Encoding::Cp1252.encode("Año;Señal").0), Encoding::Cp1252);
+    }
+
+    #[test]
+    fn chinese() {
+        let text = "姓名,金额\n张三,100\n";
+        let (gbk, lost) = Encoding::Gbk.encode(text);
+        assert_eq!(lost, 0);
+        assert_eq!(gbk, b"\xd0\xd5\xc3\xfb,\xbd\xf0\xb6\xee\n\xd5\xc5\xc8\xfd,100\n");
+        assert_eq!(detect(&gbk), Encoding::Gbk);
+        assert_eq!(Encoding::Gbk.decode(&gbk), text);
+        let trad = "中文,資料\n台北,100\n";
+        let (big5, _) = Encoding::Big5.encode(trad);
+        assert_eq!(detect(&big5), Encoding::Big5);
+        assert_eq!(Encoding::Big5.decode(&big5), trad);
+        // GB18030 has every character; GBK writes what it lacks as "?".
+        assert_eq!(Encoding::Gbk.encode("中文𠀀").1, 1);
+        let (b, lost) = Encoding::Gb18030.encode("中文𠀀");
+        assert_eq!((Encoding::Gb18030.decode(&b).as_str(), lost), ("中文𠀀", 0));
+        assert_eq!(detect(&b), Encoding::Gb18030);
+        assert_eq!(Encoding::ShiftJis.decode(&Encoding::ShiftJis.encode("日本語").0), "日本語");
+        assert_eq!(Encoding::EucKr.decode(&Encoding::EucKr.encode("한국어").0), "한국어");
+        assert_eq!(Encoding::from_key("cp936"), Some(Encoding::Gbk));
     }
 }

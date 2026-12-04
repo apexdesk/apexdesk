@@ -114,7 +114,7 @@ pub(super) fn merge(d: &mut Db) {
         .iter()
         // Nor in place of a metric-compatible one that is: a document's
         // "Calibri" would otherwise draw every later document's text.
-        .filter(|(k, _)| !d.families.contains_key(*k) && super::resolve(d, k).is_none())
+        .filter(|(k, _)| !d.families.contains_key(*k) && super::resolve_named(d, k).is_none())
         .map(|(k, f)| (k.clone(), Family { name: f.name.clone(), faces: f.faces.clone() }))
         .collect();
     for (k, f) in add {

@@ -224,7 +224,7 @@ impl<'a> ZipReader<'a> {
                 }
             }
             let fit = |v: u64| usize::try_from(v).map_err(|_| Error::new("truncated ZIP"));
-            let name = String::from_utf8_lossy(name).replace('\\', "/");
+            let name = entry_name(name, extra).replace('\\', "/");
             entries.push(Entry { name, method, comp_size: fit(comp_size)?, size: fit(size)?, offset: fit(offset)? });
             p += 46 + name_len + extra_len + comment_len;
         }
@@ -361,6 +361,21 @@ fn inflate_limit(e: &Entry, cap: usize) -> usize {
     let claimed = e.size.max(1).saturating_mul(2).saturating_add(512 << 20);
     let possible = e.comp_size.saturating_mul(1040).saturating_add(1 << 20);
     claimed.min(possible).min(cap)
+}
+
+/// An entry's name: the UTF-8 one of the Info-ZIP Unicode Path field if
+/// it has one for this name (old zippers store the name in the system's
+/// code page), else the name as stored.
+fn entry_name(name: &[u8], extra: &[u8]) -> String {
+    if let Some(u) = extra_field(extra, 0x7075)
+        && u.len() > 5
+        && u[0] == 1
+        && u32::from_le_bytes([u[1], u[2], u[3], u[4]]) == crc32(name)
+        && let Ok(s) = std::str::from_utf8(&u[5..])
+    {
+        return s.to_string();
+    }
+    String::from_utf8_lossy(name).into_owned()
 }
 
 /// The data of the extra field `id` in a list of extra fields.
@@ -586,6 +601,22 @@ mod tests {
         assert_eq!(r.read("mimetype").unwrap(), b"application/test");
         assert_eq!(r.read_string("dir/a.xml").unwrap(), big);
         assert!(bytes.len() < big.len() / 10);
+    }
+
+    #[test]
+    fn unicode_path_field() {
+        // "文档.xml" in GBK, with its UTF-8 name in the extra field.
+        let raw = b"\xce\xc4\xb5\xb5.xml";
+        let utf8 = "文档.xml".as_bytes();
+        let mut extra = vec![0x75, 0x70];
+        extra.extend_from_slice(&(5 + utf8.len() as u16).to_le_bytes());
+        extra.push(1);
+        extra.extend_from_slice(&crc32(raw).to_le_bytes());
+        extra.extend_from_slice(utf8);
+        assert_eq!(entry_name(raw, &extra), "文档.xml");
+        // A field for another name (renamed since) is ignored.
+        assert_eq!(entry_name(b"a.xml", &extra), "a.xml");
+        assert_eq!(entry_name(b"b.xml", &[]), "b.xml");
     }
 
     #[test]

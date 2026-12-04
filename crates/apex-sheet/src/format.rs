@@ -65,7 +65,7 @@ impl Locale {
         let t = tag.to_ascii_lowercase();
         let comma_langs = ["es", "fr", "de", "it", "pt", "nl", "ca", "gl", "eu", "ru", "pl", "tr", "sv", "da", "nb", "fi", "cs"];
         let base = if comma_langs.iter().any(|l| t.starts_with(l)) { Locale::ES } else { Locale::EN };
-        Locale { date_order: date_order_of(tag), ..base }
+        Locale { date_order: date_order_of(tag), currency: east_asian_currency(&t).unwrap_or(base.currency), ..base }
     }
 
     pub fn short_date_code(&self) -> &'static str {
@@ -75,6 +75,22 @@ impl Locale {
             DateOrder::Ymd => "yyyy-mm-dd",
         }
     }
+}
+
+/// The currency of Chinese, Japanese and Korean locales (lowercase tag):
+/// yuan, New Taiwan and Hong Kong dollars, yen, won.
+fn east_asian_currency(tag: &str) -> Option<&'static str> {
+    let t = tag.split(['.', '@']).next().unwrap_or("");
+    let mut parts = t.split(['_', '-']);
+    let lang = parts.next().unwrap_or("");
+    let rest: Vec<&str> = parts.collect();
+    Some(match lang {
+        "zh" if rest.contains(&"hk") || rest.contains(&"mo") => "HK$",
+        "zh" if rest.contains(&"tw") || (rest.contains(&"hant") && rest.len() == 1) => "NT$",
+        "zh" | "ja" => "¥",
+        "ko" => "₩",
+        _ => return None,
+    })
 }
 
 /// How a region writes numeric dates. Month first only in English for the
@@ -180,6 +196,8 @@ const MONTHS_EN: [&str; 12] = [
 ];
 const DAYS_ES: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
 const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+/// Chinese weekdays (`aaaa` 星期一, `aaa` 一), Monday first.
+const DAYS_ZH: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 
 // ---------------------------------------------------------------------------
 // General number formatting.
@@ -247,6 +265,9 @@ enum DatePart {
     Elapsed(char, usize),
     /// Fractions of a second after the seconds, `.00`: the digits.
     Frac(usize),
+    /// Weekdays of East Asian formats: `aaa` (一), `aaaa` (星期一).
+    CjkDayShort,
+    CjkDayLong,
 }
 
 /// A piece of the number run of a format: digit placeholders with the
@@ -284,6 +305,49 @@ struct Section {
     pat: Vec<Pat>,
     /// Commas after the digits: divide by 1000 for each.
     scale: i32,
+    /// The language of `aaa`/`aaaa` weekdays, from a `[$-411]` style tag:
+    /// Chinese unless it names Japanese or Korean.
+    cjk_days: CjkDays,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+enum CjkDays {
+    #[default]
+    Chinese,
+    Japanese,
+    Korean,
+}
+
+impl CjkDays {
+    /// The language of a locale tag's id (`411`, `x-sysdate`, `ja-JP`).
+    fn of_tag(id: &str) -> Option<CjkDays> {
+        let id = id.to_ascii_lowercase();
+        // The low 16 bits of the hex id are the Windows language id.
+        let lang = u32::from_str_radix(&id, 16).ok().map(|n| n & 0x3ff);
+        Some(match (lang, id.as_str()) {
+            (Some(0x11), _) => CjkDays::Japanese,
+            (Some(0x12), _) => CjkDays::Korean,
+            (Some(0x04), _) => CjkDays::Chinese,
+            (_, t) if t.starts_with("ja") => CjkDays::Japanese,
+            (_, t) if t.starts_with("ko") => CjkDays::Korean,
+            (_, t) if t.starts_with("zh") => CjkDays::Chinese,
+            _ => return None,
+        })
+    }
+
+    /// `aaa` (short) or `aaaa` (long) for a weekday, Monday first.
+    fn name(self, weekday: usize, long: bool) -> String {
+        const JA: [&str; 7] = ["月", "火", "水", "木", "金", "土", "日"];
+        const KO: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
+        match (self, long) {
+            (CjkDays::Chinese, false) => DAYS_ZH[weekday].to_string(),
+            (CjkDays::Chinese, true) => format!("星期{}", DAYS_ZH[weekday]),
+            (CjkDays::Japanese, false) => JA[weekday].to_string(),
+            (CjkDays::Japanese, true) => format!("{}曜日", JA[weekday]),
+            (CjkDays::Korean, false) => KO[weekday].to_string(),
+            (CjkDays::Korean, true) => format!("{}요일", KO[weekday]),
+        }
+    }
 }
 
 /// Marks the fill point of a formatted text (see `NumFormat::format_marked`).
@@ -560,7 +624,7 @@ fn parse_section(s: &str) -> Section {
     {
         let (mut q, mut b, mut esc) = (false, false, false);
         let mut bracket = String::new();
-        for &c in &chars {
+        for (k, &c) in chars.iter().enumerate() {
             if esc {
                 esc = false;
                 continue;
@@ -580,6 +644,7 @@ fn parse_section(s: &str) -> Section {
                 }
                 _ if b => bracket.push(c),
                 _ if !q && "yYdDhHsSmM".contains(c) => sec.is_date = true,
+                'a' | 'A' if !q && chars[k..].iter().take(3).filter(|c| c.eq_ignore_ascii_case(&'a')).count() == 3 => sec.is_date = true,
                 _ => {}
             }
         }
@@ -626,8 +691,11 @@ fn parse_section(s: &str) -> Section {
                 if let Some(col) = color_by_name(&inner) {
                     sec.color = Some(col);
                 } else if let Some(rest) = inner.strip_prefix('$') {
-                    let sym = rest.split('-').next().unwrap_or("");
-                    lit.push_str(sym);
+                    let mut parts = rest.splitn(2, '-');
+                    lit.push_str(parts.next().unwrap_or(""));
+                    if let Some(days) = parts.next().and_then(CjkDays::of_tag) {
+                        sec.cjk_days = days;
+                    }
                 } else if inner.starts_with(['<', '>', '=']) {
                     let op_len = inner.chars().take_while(|c| "<>=".contains(*c)).count();
                     let (op, val) = inner.split_at(op_len);
@@ -716,6 +784,13 @@ fn parse_section(s: &str) -> Section {
                         flush(&mut lit, &mut sec.toks);
                         sec.toks.push(Tok::Date(DatePart::AmPm));
                         i += 5;
+                        continue;
+                    }
+                    let n = chars[i..].iter().take_while(|c| c.eq_ignore_ascii_case(&'a')).count();
+                    if n >= 3 {
+                        flush(&mut lit, &mut sec.toks);
+                        sec.toks.push(Tok::Date(if n == 3 { DatePart::CjkDayShort } else { DatePart::CjkDayLong }));
+                        i += n;
                         continue;
                     }
                     lit.push(c);
@@ -957,6 +1032,8 @@ fn format_date(sec: &Section, serial: f64, loc: &Locale, out: &mut String) {
                     DatePart::Day2 => format!("{:02}", d),
                     DatePart::DayShort => (if es { DAYS_ES } else { DAYS_EN })[weekday].chars().take(3).collect(),
                     DatePart::DayLong => (if es { DAYS_ES } else { DAYS_EN })[weekday].to_string(),
+                    DatePart::CjkDayShort => sec.cjk_days.name(weekday, false),
+                    DatePart::CjkDayLong => sec.cjk_days.name(weekday, true),
                     DatePart::Hour => h12.to_string(),
                     DatePart::Hour2 => format!("{:02}", h12),
                     DatePart::Minute => mm.to_string(),
@@ -1068,6 +1145,9 @@ pub fn parse_number(s: &str, loc: &Locale) -> Option<f64> {
 
 fn parse_date(s: &str, loc: &Locale) -> Option<(f64, String)> {
     let t = s.trim();
+    if t.contains(['年', '月']) {
+        return parse_cjk_date(t);
+    }
     let sep = if t.contains('/') {
         '/'
     } else if t.contains('-') {
@@ -1105,6 +1185,45 @@ fn parse_date(s: &str, loc: &Locale) -> Option<(f64, String)> {
     }
     let mut serial = excel_serial(y, m, d);
     let mut code = if p[0].len() == 4 { "yyyy-mm-dd".to_string() } else { loc.short_date_code().to_string() };
+    if let Some(tm) = time_part {
+        let (f, c) = parse_time(tm)?;
+        serial += f;
+        code.push(' ');
+        code.push_str(&c);
+    }
+    Some((serial, code))
+}
+
+/// A date as Chinese and Japanese write it: 2026年12月3日, 2026年12月
+/// (the first of the month) or 12月3日 (this year), maybe with a time.
+fn parse_cjk_date(t: &str) -> Option<(f64, String)> {
+    let (date_part, time_part) = match t.split_once(' ') {
+        Some((d, tm)) => (d, Some(tm)),
+        None => (t, None),
+    };
+    let num = |x: &str| (!x.is_empty() && x.len() <= 4 && x.chars().all(|c| c.is_ascii_digit())).then(|| x.parse::<i64>().ok()).flatten();
+    let (year, rest) = match date_part.split_once('年') {
+        Some((y, r)) => (Some(num(y).filter(|_| y.len() == 4)?), r),
+        None => (None, date_part),
+    };
+    let (m, rest) = rest.split_once('月')?;
+    let m = num(m)?;
+    let day = match rest {
+        "" if year.is_some() => None,
+        r => Some(num(r.strip_suffix(['日', '号'])?)?),
+    };
+    let y = year.unwrap_or_else(|| excel_date(now_serial()).0);
+    let d = day.unwrap_or(1);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || serial_to_date(date_to_serial(y, m, d)).2 as i64 != d {
+        return None;
+    }
+    let mut serial = excel_serial(y, m, d);
+    let mut code = match (year, day) {
+        (Some(_), Some(_)) => "yyyy\"年\"m\"月\"d\"日\"",
+        (Some(_), None) => "yyyy\"年\"m\"月\"",
+        _ => "m\"月\"d\"日\"",
+    }
+    .to_string();
     if let Some(tm) = time_part {
         let (f, c) = parse_time(tm)?;
         serial += f;
@@ -1155,7 +1274,7 @@ pub fn parse_input(s: &str, loc: &Locale) -> ParsedInput {
             return ParsedInput { value: Value::Number(n / 100.0), format: Some(code) };
         }
     }
-    for sym in ["€", "$", "£"] {
+    for sym in ["€", "NT$", "HK$", "$", "£", "¥", "￥", "₩"] {
         let stripped = t.strip_suffix(sym).map(|x| (x, true)).or_else(|| t.strip_prefix(sym).map(|x| (x, false)));
         if let Some((num, after)) = stripped {
             if let Some(n) = parse_number(num.trim(), loc) {
@@ -1260,6 +1379,38 @@ mod tests {
         assert_eq!(parse_input("'123", &es).value, Value::text("123"));
         assert_eq!(parse_input("1,234.5", &Locale::EN).value, Value::Number(1234.5));
         assert_eq!(parse_input("1,23", &Locale::EN).value, Value::text("1,23"));
+    }
+
+    #[test]
+    fn east_asian() {
+        assert_eq!(Locale::from_tag("zh_CN.UTF-8").currency, "¥");
+        assert_eq!(Locale::from_tag("zh-TW").currency, "NT$");
+        assert_eq!(Locale::from_tag("zh-Hant").currency, "NT$");
+        assert_eq!(Locale::from_tag("zh_HK").currency, "HK$");
+        assert_eq!(Locale::from_tag("ja_JP").currency, "¥");
+        assert_eq!(Locale::from_tag("ko-KR").currency, "₩");
+        assert_eq!(Locale::from_tag("en_US").currency, "$");
+        assert_eq!(Locale::from_tag("zh-CN").decimal, '.');
+        let zh = Locale::from_tag("zh-CN");
+        for (s, n, code) in [("¥1,234.5", 1234.5, "\"¥\"#,##0.00"), ("￥100", 100.0, "\"￥\"#,##0.00"), ("NT$250", 250.0, "\"NT$\"#,##0.00"), ("HK$9.9", 9.9, "\"HK$\"#,##0.00"), ("₩5000", 5000.0, "\"₩\"#,##0.00")] {
+            let p = parse_input(s, &zh);
+            assert_eq!((p.value, p.format.as_deref()), (Value::Number(n), Some(code)), "{s}");
+        }
+        let p = parse_input("2026年12月3日", &zh);
+        assert_eq!(p.value, Value::Number(excel_serial(2026, 12, 3)));
+        assert_eq!(fmt(p.format.as_deref().unwrap(), excel_serial(2026, 12, 3), &zh), "2026年12月3日");
+        assert_eq!(parse_input("2026年12月", &zh).value, Value::Number(excel_serial(2026, 12, 1)));
+        let Value::Number(n) = parse_input("12月3日", &zh).value else { panic!() };
+        let (_, m, d) = excel_date(n);
+        assert_eq!((m, d), (12, 3));
+        assert_eq!(parse_input("2026年2月30日", &zh).value, Value::text("2026年2月30日"));
+        assert_eq!(parse_input("12月", &zh).value, Value::text("12月"));
+        // 2026-12-03 is a Thursday.
+        assert_eq!(fmt("yyyy/m/d aaaa", excel_serial(2026, 12, 3), &zh), "2026/12/3 星期四");
+        assert_eq!(fmt("aaa", excel_serial(2026, 12, 3), &zh), "四");
+        // A Japanese or Korean tag picks that language's weekdays.
+        assert_eq!(fmt("[$-411]yyyy/m/d aaaa", excel_serial(2026, 12, 3), &zh), "2026/12/3 木曜日");
+        assert_eq!(fmt("[$-412]aaa", excel_serial(2026, 12, 3), &zh), "목");
     }
 
     #[test]

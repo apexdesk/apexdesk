@@ -131,6 +131,8 @@ pub struct FaceInfo {
     pub weight: u16,
     pub italic: bool,
     pub size: u64,
+    /// The family's names in other languages (宋体 for SimSun).
+    pub aliases: Vec<String>,
 }
 
 fn be16(b: &[u8], at: usize) -> Option<u16> {
@@ -169,13 +171,13 @@ pub fn read_faces(path: &Path) -> Vec<FaceInfo> {
     let size = f.metadata().map_or(0, |m| m.len());
     for (index, off) in offsets.into_iter().enumerate() {
         if let Some(face) = read_face(&mut f, off as u64) {
-            out.push(FaceInfo { family: face.0, path: path.to_path_buf(), index: index as u32, weight: face.1, italic: face.2, size });
+            out.push(FaceInfo { family: face.0, path: path.to_path_buf(), index: index as u32, weight: face.1, italic: face.2, size, aliases: face.3 });
         }
     }
     out
 }
 
-fn read_face(f: &mut apex_fs::File, off: u64) -> Option<(String, u16, bool)> {
+fn read_face(f: &mut apex_fs::File, off: u64) -> Option<(String, u16, bool, Vec<String>)> {
     let dir = read_at(f, off, 12)?;
     let n = be16(&dir, 4)? as usize;
     let recs = read_at(f, off + 12, n.min(64) * 16)?;
@@ -196,6 +198,8 @@ fn read_face(f: &mut apex_fs::File, off: u64) -> Option<(String, u16, bool)> {
     let strings = be16(&nb, 4)? as usize;
     // Best string per name id: Windows English, then any Windows, then Mac.
     let mut best: HashMap<u16, (u8, String)> = HashMap::new();
+    // Every family name, in any language.
+    let mut names: Vec<String> = Vec::new();
     for i in 0..count {
         let r = 6 + i * 12;
         let (plat, enc, lang, id) = (be16(&nb, r)?, be16(&nb, r + 2)?, be16(&nb, r + 4)?, be16(&nb, r + 6)?);
@@ -212,6 +216,9 @@ fn read_face(f: &mut apex_fs::File, off: u64) -> Option<(String, u16, bool)> {
             (1, 0) => (1, raw.iter().map(|&b| b as char).collect()),
             _ => continue,
         };
+        if matches!(id, 1 | 16) && rank > 1 && !names.contains(&s) {
+            names.push(s.clone());
+        }
         if best.get(&id).is_none_or(|(r, _)| *r < rank) {
             best.insert(id, (rank, s));
         }
@@ -230,7 +237,8 @@ fn read_face(f: &mut apex_fs::File, off: u64) -> Option<(String, u16, bool)> {
             }
         }
     }
-    Some((family, weight, italic))
+    let aliases = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && *n != family).collect();
+    Some((family, weight, italic, aliases))
 }
 
 // --- the installed families ----------------------------------------------------------
@@ -250,6 +258,8 @@ fn slot(bold: bool, italic: bool) -> usize {
 struct Db {
     /// Lowercase family name -> faces.
     families: BTreeMap<String, Family>,
+    /// Other names of the families (宋体 for SimSun), lowercase -> key.
+    aliases: HashMap<String, String>,
     names: Arc<Vec<String>>,
     ready: bool,
     defs: Option<FontDefinitions>,
@@ -293,11 +303,15 @@ pub fn families() -> Arc<Vec<String>> {
     db().lock().map(|d| d.names.clone()).unwrap_or_default()
 }
 
-fn build_db(files: Vec<PathBuf>) -> BTreeMap<String, Family> {
+fn build_db(files: Vec<PathBuf>) -> (BTreeMap<String, Family>, HashMap<String, String>) {
     let mut fams: BTreeMap<String, Family> = BTreeMap::new();
+    let mut aliases = HashMap::new();
     for p in files {
         for face in read_faces(&p) {
             let key = face.family.to_lowercase();
+            for a in &face.aliases {
+                aliases.entry(a.to_lowercase()).or_insert_with(|| key.clone());
+            }
             let fam = fams.entry(key).or_insert_with(|| Family { name: face.family.clone(), ..Default::default() });
             let bold = face.weight >= 600;
             let target = if bold { 700 } else { 400 };
@@ -312,7 +326,8 @@ fn build_db(files: Vec<PathBuf>) -> BTreeMap<String, Family> {
         }
     }
     fams.retain(|_, f| f.faces.iter().any(Option::is_some));
-    fams
+    aliases.retain(|a, k| fams.contains_key(k) && !fams.contains_key(a));
+    (fams, aliases)
 }
 
 /// Loads the base faces and starts the background scan of every family.
@@ -381,10 +396,11 @@ pub fn install(ctx: &egui::Context) {
     apex_fs::thread::Builder::new()
         .name("font-scan".into())
         .spawn(move || {
-            let fams = build_db(paths);
+            let (fams, aliases) = build_db(paths);
             let names: Vec<String> = fams.values().map(|f| f.name.clone()).collect();
             if let Ok(mut d) = db().lock() {
                 d.families = fams;
+                d.aliases = aliases;
                 embedded::merge(&mut d);
                 d.names = Arc::new(names);
                 d.ready = true;
@@ -396,11 +412,23 @@ pub fn install(ctx: &egui::Context) {
 }
 
 /// Resolves a document font name to an installed family (lowercase key),
-/// trying metric-compatible substitutes.
+/// trying its other names, metric-compatible substitutes, and for a
+/// Chinese, Japanese or Korean font one of the script's installed fonts.
 fn resolve(d: &Db, name: &str) -> Option<String> {
+    resolve_named(d, name).or_else(|| {
+        let key = name.trim().to_lowercase();
+        crate::cjk_fonts::stand_in_among(&d.names, &key).map(|f| f.to_lowercase()).filter(|f| d.families.contains_key(f))
+    })
+}
+
+/// `resolve` without stand-ins of another family's look.
+fn resolve_named(d: &Db, name: &str) -> Option<String> {
     let key = name.trim().to_lowercase();
     if d.families.contains_key(&key) {
         return Some(key);
+    }
+    if let Some(k) = d.aliases.get(&key).filter(|k| d.families.contains_key(*k)) {
+        return Some(k.clone());
     }
     let own = OWN_SUBSTITUTES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
     if let Some(v) = own.filter(|v| d.families.contains_key(v)) {
@@ -418,6 +446,9 @@ fn egui_name(key: &str, s: usize) -> String {
 /// italics must be synthesized (no real italic face). Unknown or not yet
 /// loaded families use the closest built-in face.
 pub fn font_for(name: Option<&str>, bold: bool, italic: bool, size: f32) -> (FontId, bool) {
+    if bold {
+        cjk::note_bold();
+    }
     let fallback = || (font(face_for(name), bold, size), italic);
     let Some(name) = name.filter(|n| !n.trim().is_empty()) else { return (font(Face::Sans, bold, size), italic) };
     let Ok(mut d) = db().lock() else { return fallback() };
@@ -716,6 +747,9 @@ pub fn family(face: Face, bold: bool) -> FontFamily {
 }
 
 pub fn font(face: Face, bold: bool, size: f32) -> FontId {
+    if bold {
+        cjk::note_bold();
+    }
     FontId::new(size, family(face, bold))
 }
 
@@ -740,6 +774,23 @@ mod tests {
     fn own_substitutes() {
         let s = parse_substitutes("Corp Sans = Liberation Sans; bad; =x;Old=New\n");
         assert_eq!(s, [("corp sans".to_string(), "liberation sans".to_string()), ("old".into(), "new".into())]);
+    }
+
+    #[test]
+    fn resolves_other_names_and_cjk_stand_ins() {
+        let mut d = Db::default();
+        for n in ["SimSun", "Noto Serif CJK SC", "Noto Sans CJK SC"] {
+            d.families.insert(n.to_lowercase(), Family { name: n.into(), ..Default::default() });
+        }
+        d.names = Arc::new(d.families.values().map(|f| f.name.clone()).collect());
+        d.aliases.insert("宋体".into(), "simsun".into());
+        assert_eq!(resolve(&d, "宋体").as_deref(), Some("simsun"));
+        assert_eq!(resolve(&d, "SimSun").as_deref(), Some("simsun"));
+        // Chinese Office fonts that aren't installed: one of the look.
+        assert_eq!(resolve(&d, "微软雅黑").as_deref(), Some("noto sans cjk sc"));
+        assert_eq!(resolve(&d, "华文宋体").as_deref(), Some("noto serif cjk sc"));
+        assert_eq!(resolve(&d, "Some Latin Font"), None);
+        assert_eq!(resolve_named(&d, "微软雅黑"), None);
     }
 
     #[test]

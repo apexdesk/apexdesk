@@ -948,6 +948,10 @@ struct Reader {
     fonts: HashMap<i32, String>,
     font_num: i32,
     font_name: String,
+    /// Code page of the document (`\ansicpgN`) and of fonts (`\fcharsetN`,
+    /// `\cpgN`): the one of `\'hh` bytes in their text.
+    cpg: u16,
+    font_cp: HashMap<i32, u16>,
     deff: i32,
     /// Default East Asian font (`\stshfdbch`), -1 when unset.
     deff_ea: i32,
@@ -978,6 +982,28 @@ struct Reader {
     high: Option<u16>,
     doc: Document,
     last_ls: i32,
+}
+
+/// The Windows code page of a font's character set (`\fcharsetN`).
+fn charset_cp(charset: i32) -> Option<u16> {
+    Some(match charset {
+        0 => 1252,
+        77 => 10000,
+        128 => 932,
+        129 => 949,
+        134 => 936,
+        136 => 950,
+        161 => 1253,
+        162 => 1254,
+        163 => 1258,
+        177 => 1255,
+        178 => 1256,
+        186 => 1257,
+        204 => 1251,
+        222 => 874,
+        238 => 1250,
+        _ => return None,
+    })
 }
 
 /// Windows language ids of East Asian languages.
@@ -1045,6 +1071,17 @@ impl Reader {
             a.link = Some(l.clone());
         }
         a
+    }
+
+    /// The code page of text bytes here: the current font's, else the
+    /// document's.
+    fn code_page(&self) -> u16 {
+        let font = match self.stack.last() {
+            Some(g) if g.dest == Dest::FontTbl => self.font_num,
+            Some(g) if g.chr.font >= 0 => g.chr.font,
+            _ => self.deff,
+        };
+        self.font_cp.get(&font).copied().unwrap_or(self.cpg)
     }
 
     fn text(&mut self, s: &str) {
@@ -1486,9 +1523,20 @@ impl Reader {
         match dest {
             Dest::Skip | Dest::InfoGroup => return,
             Dest::FontTbl => {
-                if w == "f" {
-                    self.font_num = v;
-                    self.font_name.clear();
+                match w {
+                    "f" => {
+                        self.font_num = v;
+                        self.font_name.clear();
+                    }
+                    "fcharset" => {
+                        if let Some(cp) = charset_cp(v) {
+                            self.font_cp.insert(self.font_num, cp);
+                        }
+                    }
+                    "cpg" if v > 0 => {
+                        self.font_cp.insert(self.font_num, v.min(u16::MAX as i32) as u16);
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -1578,6 +1626,7 @@ impl Reader {
         match w {
             // Document.
             "deff" => self.deff = v,
+            "ansicpg" if v > 0 => self.cpg = v.min(u16::MAX as i32) as u16,
             "stshfdbch" => self.deff_ea = v,
             "paperw" => self.doc.page.width = v as f32 / TW,
             "paperh" => self.doc.page.height = v as f32 / TW,
@@ -2013,6 +2062,8 @@ pub fn read(data: &[u8]) -> Result<Document, crate::Error> {
         fonts: HashMap::new(),
         font_num: 0,
         font_name: String::new(),
+        cpg: 1252,
+        font_cp: HashMap::new(),
         deff: 0,
         deff_ea: -1,
         colors: Vec::new(),
@@ -2060,7 +2111,12 @@ pub fn read(data: &[u8]) -> Result<Document, crate::Error> {
             if r.stack.last().is_some_and(|g| g.dest == Dest::Pict) {
                 r.text(&String::from_utf8_lossy(&bytes));
             } else {
-                let s: String = bytes.iter().map(|&b| if b < 0x80 { b as char } else { crate::cp1252(b) }).collect();
+                let s: String = match r.code_page() {
+                    1252 => bytes.iter().map(|&b| if b < 0x80 { b as char } else { crate::cp1252(b) }).collect(),
+                    // Two `\'hh` make one character of a Chinese,
+                    // Japanese or Korean code page.
+                    cp => crate::ole::decode_cp(&bytes, cp),
+                };
                 r.text(&s);
             }
         }
@@ -2153,6 +2209,17 @@ pub fn read(data: &[u8]) -> Result<Document, crate::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_pages() {
+        let text = |rtf: &str| read(rtf.as_bytes()).unwrap().paragraphs[0].text.clone();
+        assert_eq!(text(r"{\rtf1\ansi\ansicpg936{\fonttbl{\f0\fcharset134 SimSun;}}\f0 \'d6\'d0\'ce\'c4}"), "中文");
+        // The font's character set wins over the document's code page.
+        assert_eq!(text(r"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset136 PMingLiU;}}\f0 caf\'e9 {\f1 \'a4\'a4\'a4\'e5}}"), "café 中文");
+        // Font names in the font's code page (宋体).
+        let doc = read(r"{\rtf1\ansi\ansicpg936\deff0{\fonttbl{\f0\fcharset134 \'cb\'ce\'cc\'e5;}}\f0 a}".as_bytes()).unwrap();
+        assert_eq!(doc.default_font.as_deref(), Some("宋体"));
+    }
 
     #[test]
     fn many_tables_and_field_groups_read_in_linear_time() {

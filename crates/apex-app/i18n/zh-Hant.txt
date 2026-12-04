@@ -4705,7 +4705,7 @@ getdata.type.any = 任何
 getdata.type.text = 文字
 getdata.type.number = 數字
 getdata.type.integer = 整數
-getdata.type.bool = True/False
+getdata.type.bool = 布林值
 getdata.type.date = 日期
 getdata.type.datetime = 日期和時間
 getdata.agg.count = 計算列數
@@ -5571,7 +5571,7 @@ policy.DictionariesFolder = 共用字典資料夾
 policy.DictionariesFolder.help = Hunspell 字典（.aff 和 .dic）和同義字庫的資料夾，先於已安裝的字典搜尋。
 policy.DisableGetData = 關閉從外部來源取得資料
 policy.DisableGetData.help = 「取得資料」查詢無法讀取檔案、網頁或資料庫；基於活頁簿本身表格的查詢仍可使用。
-policy.Proxy = Proxy
+policy.Proxy = 代理伺服器
 policy.Proxy.help = Web 要求（取得資料、撤銷檢查、時間戳記）的 Proxy：留空使用系統設定，「direct」表示不用 Proxy，或類似 http://user@proxy:3128 的 URL。
 policy.FontSubstitutes = 字型替代
 policy.FontSubstitutes.help = 未安裝時以其他字型顯示的字型，例如「Corporate Sans=Liberation Sans; Old Serif=Liberation Serif」。

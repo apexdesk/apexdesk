@@ -53,7 +53,7 @@
       <string id="DictionariesFolder_Help">Hunspell 字典（.aff 和 .dic）和同義字庫的資料夾，先於已安裝的字典搜尋。</string>
       <string id="DisableGetData">關閉從外部來源取得資料</string>
       <string id="DisableGetData_Help">「取得資料」查詢無法讀取檔案、網頁或資料庫；基於活頁簿本身表格的查詢仍可使用。</string>
-      <string id="Proxy">Proxy</string>
+      <string id="Proxy">代理伺服器</string>
       <string id="Proxy_Help">Web 要求（取得資料、撤銷檢查、時間戳記）的 Proxy：留空使用系統設定，「direct」表示不用 Proxy，或類似 http://user@proxy:3128 的 URL。</string>
       <string id="ProxyBypass">不經過 Proxy 的伺服器</string>
       <string id="ProxyBypass_Help">直接連線的名稱或結尾 (.corp.example)，以逗號分隔；會加入系統的例外清單。</string>
@@ -147,7 +147,7 @@
         <textBox refId="DictionariesFolder"><label>共用字典資料夾</label></textBox>
       </presentation>
       <presentation id="Proxy">
-        <textBox refId="Proxy"><label>Proxy</label></textBox>
+        <textBox refId="Proxy"><label>代理伺服器</label></textBox>
       </presentation>
       <presentation id="ProxyBypass">
         <textBox refId="ProxyBypass"><label>不經過 Proxy 的伺服器</label></textBox>

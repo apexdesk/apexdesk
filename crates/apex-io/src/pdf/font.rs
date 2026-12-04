@@ -280,12 +280,13 @@ impl Font {
             let at = usize::from(st.bold) + 2 * usize::from(st.italic);
             font.stand_in = Some(if st.mono { Std14::Courier } else if st.serif { Std14::Table(4 + at) } else { Std14::Table(at) });
         }
-        // A Chinese system font named in GBK and not embedded: the text is
-        // GBK, as pdfium reads it.
+        // A Chinese system font named in GBK (宋体), or in ASCII (SimSun)
+        // with no encoding, and not embedded: the text is GBK, as pdfium
+        // reads it.
         let embedded = desc.as_ref().is_some_and(|fd| !matches!(f.key(fd, "FontFile2"), Obj::Null));
         let tag: Vec<u32> = base.chars().take(4).map(|c| c as u32).collect();
         const CHINESE: [[u32; 4]; 5] = [[0xCB, 0xCE, 0xCC, 0xE5], [0xBF, 0xAC, 0xCC, 0xE5], [0xBA, 0xDA, 0xCC, 0xE5], [0xB7, 0xC2, 0xCB, 0xCE], [0xD0, 0xC2, 0xCB, 0xCE]];
-        if subtype == "TrueType" && !embedded && CHINESE.iter().any(|c| tag == c) {
+        if subtype == "TrueType" && !embedded && (CHINESE.iter().any(|c| tag == c) || gb_font_name(strip_subset(&base)) && matches!(f.key(d, "Encoding"), Obj::Null)) {
             font.codes = Codes::Legacy(encoding_rs::GBK, None);
         }
         font
@@ -407,6 +408,14 @@ impl Font {
     }
 }
 
+/// Whether a font name is one of the usual Chinese (GB) system fonts.
+fn gb_font_name(name: &str) -> bool {
+    const GB: [&str; 16] = ["simsun", "nsimsun", "simhei", "kaiti", "fangsong", "stsong", "stheiti", "stkaiti", "stfangsong", "stxihei", "microsoftyahei", "dengxian", "kaitigb2312", "fangsonggb2312", "youyuan", "lisu"];
+    let n: String = name.split(',').next().unwrap_or(name).chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let n = n.strip_suffix("bold").unwrap_or(&n);
+    GB.iter().any(|g| n == *g || n.strip_prefix(g).is_some_and(|r| r == "ui" || r == "light" || r == "regular"))
+}
+
 fn base_enc(t: &[u16; 256]) -> Vec<Option<Vec<char>>> {
     t.iter().map(|&u| if u == 0 { None } else { char::from_u32(u as u32).map(|c| vec![c]) }).collect()
 }
@@ -429,6 +438,9 @@ fn legacy(cmap: &str) -> Option<&'static encoding_rs::Encoding> {
         Some(encoding_rs::BIG5)
     } else if cmap.starts_with("KSC") {
         Some(encoding_rs::EUC_KR)
+    } else if cmap.starts_with("CNS") {
+        // EUC-TW: no decoder for it.
+        None
     } else if cmap.contains("EUC") {
         Some(encoding_rs::EUC_JP)
     } else {
@@ -848,6 +860,17 @@ mod tests {
         assert_eq!(pretty_family("TimesNewRomanPSMT"), "Times New Roman");
         assert_eq!(pretty_family("LiberationSerif"), "Liberation Serif");
         assert_eq!(pretty_family("DejaVuSans"), "DejaVu Sans");
+    }
+
+    #[test]
+    fn chinese_font_names() {
+        for n in ["SimSun", "SimHei,Bold", "KaiTi_GB2312", "FangSong", "STSong", "STKaiti", "Microsoft YaHei", "MicrosoftYaHeiUI", "DengXian", "STHeiti"] {
+            assert!(gb_font_name(n), "{n}");
+        }
+        assert!(!gb_font_name("Arial") && !gb_font_name("SimSunExtB") && !gb_font_name("MS Gothic"));
+        assert_eq!(legacy("CNS-EUC-H"), None);
+        assert_eq!(legacy("EUC-H"), Some(encoding_rs::EUC_JP));
+        assert_eq!(legacy("GBK-EUC-H"), Some(encoding_rs::GBK));
     }
 
     #[test]

@@ -51,10 +51,58 @@ fn bytes(path: &PathBuf) -> Option<Arc<[u8]>> {
 const SANS: &[&str] = &["liberation sans", "arimo", "arial", "nimbus sans", "helvetica", "dejavu sans", "noto sans"];
 const SERIF: &[&str] = &["liberation serif", "tinos", "times new roman", "nimbus roman", "dejavu serif", "noto serif"];
 const MONO: &[&str] = &["liberation mono", "cousine", "courier new", "nimbus mono ps", "dejavu sans mono", "noto sans mono"];
-const CJK: &[&str] = &["noto sans cjk jp", "noto sans cjk sc", "noto serif cjk jp", "source han sans", "droid sans fallback", "wenquanyi zen hei", "ipagothic", "takao gothic"];
+/// CJK fonts of each region (Linux, Windows then macOS names): sans
+/// serif, then serif ones. Simplified Chinese, Traditional, Japanese, Korean.
+const CJK_SANS: [&[&str]; 4] = [
+    &["noto sans cjk sc", "source han sans sc", "source han sans cn", "wenquanyi zen hei", "wenquanyi micro hei", "droid sans fallback", "microsoft yahei", "dengxian", "simhei", "pingfang sc", "heiti sc", "hiragino sans gb", "stheiti"],
+    &["noto sans cjk tc", "noto sans cjk hk", "source han sans tc", "source han sans hk", "microsoft jhenghei", "pingfang tc", "pingfang hk", "heiti tc"],
+    &["noto sans cjk jp", "source han sans", "source han sans jp", "ipagothic", "takao gothic", "yu gothic", "meiryo", "ms gothic", "hiragino sans", "hiragino kaku gothic pron"],
+    &["noto sans cjk kr", "source han sans kr", "source han sans k", "nanumgothic", "un dotum", "malgun gothic", "gulim", "apple sd gothic neo"],
+];
+const CJK_SERIF_FONTS: [&[&str]; 4] = [
+    &["noto serif cjk sc", "source han serif sc", "ar pl uming cn", "simsun", "nsimsun", "songti sc", "stsong"],
+    &["noto serif cjk tc", "source han serif tc", "ar pl uming tw", "pmingliu", "mingliu", "songti tc"],
+    &["noto serif cjk jp", "source han serif", "source han serif jp", "ipamincho", "ms mincho", "yu mincho", "hiragino mincho pron"],
+    &["noto serif cjk kr", "source han serif kr", "un batang", "batang", "applemyungjo"],
+];
 const CJK_NAMES: &[&str] = &["ming", "song", "hei", "gothic", "mincho", "kai", "batang", "gulim", "dotum", "kozmin", "kozgo", "heisei", "msung", "mhei", "hysmyeongjo", "hygothic", "simsun", "simhei", "fangsong", "ryumin", "gothicbbb", "sun-extb", "malgun", "meiryo", "yugoth", "pmingliu", "mingliu"];
 
 const CJK_SERIF: &[&str] = &["ming", "song", "mincho", "ryumin", "kozmin", "batang", "simsun", "fangsong", "msung", "hysmyeongjo"];
+
+/// The region of a CJK font (0 Simplified Chinese, 1 Traditional, 2
+/// Japanese, 3 Korean) by its name, or the CMap a composite font's name
+/// ends in (STSong-Light-UniGB-UCS2-H), if it says.
+fn region(name: &str) -> Option<usize> {
+    let words: Vec<&str> = name.split([' ', '-', '_', ',']).collect();
+    let has = |l: &[&str]| l.iter().any(|k| name.contains(k));
+    let word = |l: &[&str]| l.iter().any(|k| words.contains(k));
+    if word(&["sc", "cn", "hans", "gb"]) || has(&["unigb", "gbk", "gbpc", "gbt", "gb1", "gb2312", "hiragino sans gb"]) {
+        Some(0)
+    } else if word(&["tc", "tw", "hk", "hant"]) || has(&["cns", "big5", "b5pc", "etenms", "hkscs", "ming", "msung", "mhei", "jhenghei", "dfkai", "kaiu"]) {
+        Some(1)
+    } else if word(&["kr", "ks"]) || has(&["uniks", "ksc", "kscms", "uhc", "batang", "gulim", "dotum", "gungsuh", "malgun", "myeongjo", "myungjo", "hygothic", "nanum", "sd gothic"]) {
+        Some(3)
+    } else if word(&["jp", "ja"]) || has(&["unijis", "rksj", "90ms", "jis", "mincho", "gothic", "kozmin", "kozgo", "ryumin", "heisei", "meiryo", "yugoth", "hiragino", "osaka"]) {
+        Some(2)
+    } else if has(&["simsun", "simhei", "song", "hei", "kai", "fangsong", "yahei", "dengxian", "deng xian"]) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// CJK fonts to try for a font named `name`: its region's (Simplified
+/// Chinese when it doesn't say) of its look first, then the other regions'.
+fn cjk_fonts(name: &str, serif: bool) -> Vec<String> {
+    let first = region(name).unwrap_or(0);
+    let order = std::iter::once(first).chain((0..4).filter(|r| *r != first));
+    let mut out = Vec::new();
+    for r in order {
+        let (a, b) = if serif { (CJK_SERIF_FONTS[r], CJK_SANS[r]) } else { (CJK_SANS[r], CJK_SERIF_FONTS[r]) };
+        out.extend(a.iter().chain(b).map(|s| s.to_string()));
+    }
+    out
+}
 
 /// The system font for a PDF font: its file's bytes and the face's index.
 pub fn font(style: &Style, base: &str) -> Option<(Arc<[u8]>, u32)> {
@@ -98,10 +146,8 @@ pub fn font(style: &Style, base: &str) -> Option<(Arc<[u8]>, u32)> {
             }
             if CJK_NAMES.iter().any(|c| name.contains(c)) || !base.is_ascii() {
                 // Mincho, Ming and Song faces are serif.
-                if CJK_SERIF.iter().any(|c| name.contains(c)) || style.serif {
-                    want.extend(["noto serif cjk jp", "noto serif cjk sc"].map(String::from));
-                }
-                want.extend(CJK.iter().map(|s| s.to_string()));
+                let serif = CJK_SERIF.iter().any(|c| name.contains(c)) || style.serif;
+                want.extend(cjk_fonts(&format!("{name} {}", style.family.to_lowercase()), serif));
             }
             let list = if style.mono {
                 MONO
@@ -125,4 +171,28 @@ pub fn font(style: &Style, base: &str) -> Option<(Arc<[u8]>, u32)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cjk_region_of_names() {
+        assert_eq!(region("stsong light unigb ucs2 h"), Some(0));
+        assert_eq!(region("simsun"), Some(0));
+        assert_eq!(region("msung light unicns ucs2 h"), Some(1));
+        assert_eq!(region("pmingliu"), Some(1));
+        assert_eq!(region("kozminpr6n regular unijis ucs2 h"), Some(2));
+        assert_eq!(region("ms gothic"), Some(2));
+        assert_eq!(region("hysmyeongjo medium uniks ucs2 h"), Some(3));
+        assert_eq!(region("malgun gothic"), Some(3));
+        assert_eq!(region("arialunicodems"), None);
+        // Simplified Chinese first when the name doesn't say.
+        let any = cjk_fonts("xyz", false);
+        assert_eq!(any[0], "noto sans cjk sc");
+        assert!(any.contains(&"microsoft yahei".to_string()) && any.contains(&"apple sd gothic neo".to_string()));
+        assert_eq!(cjk_fonts("mingliu", true)[0], "noto serif cjk tc");
+        assert_eq!(cjk_fonts("ms mincho", true)[0], "noto serif cjk jp");
+    }
 }

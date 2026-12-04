@@ -103,6 +103,10 @@ fn cp_label(cp: u16) -> Option<&'static [u8]> {
         1258 => b"windows-1258",
         10000 | 32768 => b"macintosh",
         20866 => b"koi8-r",
+        20936 | 51936 => b"gb2312",
+        54936 => b"gb18030",
+        51932 => b"euc-jp",
+        51949 => b"euc-kr",
         _ => return None,
     })
 }
