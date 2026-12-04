@@ -23,15 +23,7 @@ pub(super) fn frame(v: &mut SheetView, events: Vec<egui::Event>) -> Geo {
 
 /// Runs a frame of the grid and returns what it painted, in order.
 fn run(v: &mut SheetView, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
-    // One context per test (thread): input state isn't shared.
-    thread_local! {
-        static CTX: egui::Context = {
-            let ctx = egui::Context::default();
-            crate::fonts::install(&ctx);
-            ctx
-        };
-    }
-    let ctx = CTX.with(|c| c.clone());
+    let ctx = test_ctx();
     let mut shell = Shell { cmd: None, show_formula_bar: true, file_name: "panes".into(), fullscreen: false, dark: None, others: Vec::new(), books: Vec::new(), side: None, recording: None };
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| {
@@ -39,6 +31,18 @@ fn run(v: &mut SheetView, events: Vec<egui::Event>) -> Vec<egui::epaint::Clipped
     });
     out.textures_delta.clear();
     out.shapes
+}
+
+/// The test's (thread's) context: input state isn't shared.
+fn test_ctx() -> egui::Context {
+    thread_local! {
+        static CTX: egui::Context = {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx);
+            ctx
+        };
+    }
+    CTX.with(|c| c.clone())
 }
 
 /// Screen top left of cell `c`.
@@ -278,4 +282,25 @@ fn page_breaks_of_a_far_cell_paint_only_what_shows() {
     let shapes = run(&mut v, Vec::new());
     let shapes = run(&mut v, Vec::new()).len().max(shapes.len());
     assert!(shapes < 20_000, "{shapes}");
+}
+
+/// Fitting rows leaves a row of plain 11 pt text at Excel's 20 px (no
+/// height of its own is kept) and grows one in a bigger font.
+#[test]
+fn autofit_rows_as_excel() {
+    let mut wb = Workbook::empty();
+    wb.sheets.push(Sheet::new("S"));
+    let big = wb.styles.intern(CellStyle { font_size: 200, ..Default::default() });
+    wb.load_cell(0, CellRef::new(0, 0), Content::Value(Value::Text("Ágora".into())), 0);
+    wb.load_cell(0, CellRef::new(1, 0), Content::Value(Value::Text("Ágora".into())), big);
+    wb.finish_load();
+    let mut v = SheetView::new(wb);
+    v.anchor = CellRef::new(0, 0);
+    v.cursor = CellRef::new(1, 0);
+    frame(&mut v, Vec::new());
+    let _ = test_ctx().run_ui(egui::RawInput::default(), |ui| v.autofit_rows(ui));
+    let sh = v.sh();
+    assert_eq!(sh.row_height(0), apex_sheet::sheet::DEFAULT_ROW_HEIGHT, "11 pt row");
+    let h = sh.row_height(1);
+    assert!(h > 30.0 && h < 40.0, "20 pt row: {h}");
 }

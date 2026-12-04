@@ -623,6 +623,7 @@ impl SheetView {
     }
 
     pub(super) fn autofit_rows(&mut self, ui: &egui::Ui) {
+        use apex_sheet::sheet::DEFAULT_ROW_HEIGHT;
         let s = self.sel();
         let Some(r) = self.wb.clamp_to_used(self.sheet, &s) else { return };
         let r = Range::new(CellRef::new(r.start.row, 0), CellRef::new(r.end.row.min(r.start.row + 20_000), r.end.col));
@@ -636,7 +637,8 @@ impl SheetView {
             let e = tallest.entry(c.row).or_insert(0.0);
             *e = e.max(h);
         }
-        let sizes: Vec<(u32, Option<f32>)> = (r.start.row..=r.end.row).map(|row| (row, tallest.get(&row).map(|h| (h + 6.0).max(apex_sheet::sheet::DEFAULT_ROW_HEIGHT)).filter(|h| *h > apex_sheet::sheet::DEFAULT_ROW_HEIGHT))).collect();
+        let pad = row_fit_pad(ui);
+        let sizes: Vec<(u32, Option<f32>)> = (r.start.row..=r.end.row).map(|row| (row, tallest.get(&row).map(|h| (h + pad).max(DEFAULT_ROW_HEIGHT)).filter(|h| *h > DEFAULT_ROW_HEIGHT + 0.5))).collect();
         self.wb.execute(Op::RowHeights { sheet: self.sheet, sizes });
     }
 
@@ -950,4 +952,14 @@ fn tr_key(key: &str) -> &'static str {
 /// The cells of a clip pasted where it was copied.
 fn clip_range(clip: &Clip) -> Range {
     Range::new(clip.origin, CellRef::new(clip.origin.row + clip.rows.max(1) - 1, clip.origin.col + clip.cols.max(1) - 1))
+}
+
+/// Room a fitted row leaves around its text: what makes a line of the
+/// default font (11 pt) exactly the default row (20 px, Excel's 15 pt),
+/// so fitting rows of plain text leaves them as Excel does; bigger
+/// fonts and wrapped lines grow from there.
+fn row_fit_pad(ui: &egui::Ui) -> f32 {
+    let st = CellStyle::default();
+    let line = ui.fonts_mut(|f| f.layout_job(cell_job("Ág", &st, Paper::TEXT, 1.0, None))).size().y;
+    (apex_sheet::sheet::DEFAULT_ROW_HEIGHT - line).max(0.0)
 }
