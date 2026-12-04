@@ -981,7 +981,7 @@ fn read_sheet(
             }
             0x0055 => {
                 if let Some(w) = c.u16() {
-                    wb.sheets[si].default_col_width = crate::xlsx::default_size(crate::xlsx::width_from_chars(f32::from(w) + 0.71), apex_sheet::sheet::DEFAULT_COL_WIDTH);
+                    wb.sheets[si].default_col_width = crate::xlsx::default_size(crate::xlsx::width_from_base(f32::from(w)), apex_sheet::sheet::DEFAULT_COL_WIDTH);
                 }
             }
             0x0208 => {

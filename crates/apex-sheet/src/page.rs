@@ -284,16 +284,16 @@ mod tests {
     #[test]
     fn pagination() {
         let mut sh = Sheet::new("S");
-        sh.put(CellRef::new(99, 9), Some(crate::Cell::new(crate::Content::Value(crate::Value::Number(1.0)), 0)));
+        sh.put(CellRef::new(99, 14), Some(crate::Cell::new(crate::Content::Value(crate::Value::Number(1.0)), 0)));
         let mut p = SheetPage::default();
         let pages = p.paginate(&sh).unwrap();
-        // 10 columns of 66pt = 660pt on 494.5pt: two page columns. 100 rows
-        // of 16.5pt on 733.9pt: three page rows.
-        assert_eq!(pages.cols, vec![(0, 6), (7, 9)]);
+        // 15 columns of 48pt = 720pt on 494.5pt: two page columns. 100 rows
+        // of 15pt on 733.9pt: three page rows.
+        assert_eq!(pages.cols, vec![(0, 9), (10, 14)]);
         assert_eq!(pages.rows.len(), 3);
         assert_eq!(pages.count(), 6);
-        assert_eq!(pages.page(1, false), Some((pages.rows[1], (0, 6))));
-        assert_eq!(pages.page(1, true), Some((pages.rows[0], (7, 9))));
+        assert_eq!(pages.page(1, false), Some((pages.rows[1], (0, 9))));
+        assert_eq!(pages.page(1, true), Some((pages.rows[0], (10, 14))));
         p.row_breaks.insert(10);
         let pages = p.paginate(&sh).unwrap();
         assert_eq!(pages.rows[0], (0, 9));
@@ -334,6 +334,6 @@ mod tests {
         assert_eq!(cols, pages.cols);
         // Half the scale: about twice the cells on a page.
         let cols = p.tiles(&sh, false, 0.5, 30);
-        assert_eq!(cols[0], (0, 13));
+        assert_eq!(cols[0], (0, 19));
     }
 }

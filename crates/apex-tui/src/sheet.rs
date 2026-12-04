@@ -22,13 +22,13 @@ pub fn col_chars(px: f32) -> u16 {
     if px <= 0.0 {
         return 0;
     }
-    let chars = (px / (88.0 / 64.0) - 5.0) / 7.0;
+    let chars = (px / apex_sheet::sheet::COL_SCALE - 5.0) / 7.0;
     (chars.round().max(1.0) as u16 + 1).min(80)
 }
 
 /// Pixels for a column `chars` terminal cells wide.
 pub fn col_px(chars: u16) -> f32 {
-    ((chars.saturating_sub(1) as f32 * 7.0 + 5.0).round() * (88.0 / 64.0)).max(0.0)
+    ((chars.saturating_sub(1) as f32 * 7.0 + 5.0).round() * apex_sheet::sheet::COL_SCALE).max(0.0)
 }
 
 /// A cell being typed.
@@ -962,7 +962,7 @@ impl SheetUi {
             }
             Ask::ColWidth => match text.trim().replace(',', ".").parse::<f32>() {
                 Ok(w) if (0.0..=255.0).contains(&w) => {
-                    let px = if w == 0.0 { 0.0 } else { ((w * 7.0 + 5.0).round() * (88.0 / 64.0)).max(0.0) };
+                    let px = if w == 0.0 { 0.0 } else { ((w * 7.0 + 5.0).round() * apex_sheet::sheet::COL_SCALE).max(0.0) };
                     let sizes = (sel.start.col..=sel.end.col.min(sel.start.col + 1000)).map(|c| (c, Some(px))).collect();
                     self.wb.execute(Op::ColWidths { sheet, sizes });
                 }

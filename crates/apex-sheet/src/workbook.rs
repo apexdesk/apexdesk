@@ -1153,6 +1153,9 @@ impl Workbook {
             let handles: Vec<_> = (0..threads)
                 .map(|_| {
                     s.spawn(|| {
+                        // None of the batch reads another: the lookups'
+                        // indexes serve them all.
+                        let _lookups = crate::functions::LookupScope::new();
                         let mut out = Vec::new();
                         loop {
                             let p = next.fetch_add(1, Ordering::Relaxed);
@@ -1425,6 +1428,9 @@ impl Workbook {
         let Some(expr) = self.sheets[k.sheet as usize].get(k.cell()).and_then(|c| c.formula()).map(|f| f.expr()) else {
             return Value::Empty;
         };
+        // Cells don't change while one formula runs (unless the order is
+        // being found as it runs: then each read counts).
+        let _lookups = (!self.pending_cells.watching()).then(crate::functions::LookupScope::new);
         let env = Env::new(self, k.sheet as usize, k.cell(), self.locale);
         let v = match env.eval(&expr) {
             Value::Empty => Value::Number(0.0),

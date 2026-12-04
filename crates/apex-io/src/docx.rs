@@ -2647,16 +2647,14 @@ pub fn write_as(doc: &Document, flavor: crate::Flavor) -> Vec<u8> {
     crate::theme_xml::set_writing_theme(&doc.styles.theme);
     let mut w = Shared::default();
     w.media.groups = crate::docx_shape::group_plan(doc);
-    let mut body = String::with_capacity(doc.paragraphs.iter().map(|p| p.text.len() + 120).sum());
     let sections = doc.sections();
     let (hf_parts, sect_refs) = hf_parts(doc, &mut w);
     let sect_of = |k: usize| {
         let s = &sections[k];
         docx_layout::sect_xml(&format!("{}{}", sect_refs[k], notes::sect_pr(doc)), doc.section_headers(k), s.page, s.columns, s.start, &doc.deco.borders)
     };
-    write_paras(doc, &mut body, &mut w, &sect_of);
-    body.push_str(&sect_of(sections.len() - 1));
-    let mut document = String::with_capacity(body.len() + 512);
+    // The body is written straight into the part.
+    let mut document = String::with_capacity(doc.paragraphs.iter().map(|p| p.text.len() + 120).sum::<usize>() + 1024);
     document.push_str(HEADER);
     document.push_str(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14""#);
     document.push_str(docx_layout::VML_NS);
@@ -2665,7 +2663,8 @@ pub fn write_as(doc: &Document, flavor: crate::Flavor) -> Vec<u8> {
         docx_layout::write_background(&mut document, c, doc.deco.gradient.as_ref());
     }
     document.push_str("<w:body>");
-    document.push_str(&body);
+    write_paras(doc, &mut document, &mut w, &sect_of);
+    document.push_str(&sect_of(sections.len() - 1));
     document.push_str("</w:body></w:document>");
 
     let comment_parts = crate::docx_comments::parts(doc);

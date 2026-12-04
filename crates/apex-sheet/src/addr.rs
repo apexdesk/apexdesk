@@ -52,15 +52,17 @@ impl CellRef {
     }
 }
 
+/// Written without a string of its own (files write millions).
 impl std::fmt::Display for CellRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.to_a1())
+        let mut buf = [0u8; 7];
+        f.write_str(col_letters(self.col, &mut buf))?;
+        write!(f, "{}", u64::from(self.row) + 1)
     }
 }
 
-/// `0 -> A`, `25 -> Z`, `26 -> AA`.
-pub fn col_name(mut col: u32) -> String {
-    let mut buf = [0u8; 4];
+/// The letters of column `col`, in `buf` (any u32 fits in 7).
+fn col_letters(mut col: u32, buf: &mut [u8; 7]) -> &str {
     let mut i = buf.len();
     loop {
         i -= 1;
@@ -70,7 +72,12 @@ pub fn col_name(mut col: u32) -> String {
         }
         col = col / 26 - 1;
     }
-    String::from_utf8_lossy(&buf[i..]).into_owned()
+    std::str::from_utf8(&buf[i..]).unwrap_or_default()
+}
+
+/// `0 -> A`, `25 -> Z`, `26 -> AA`.
+pub fn col_name(col: u32) -> String {
+    col_letters(col, &mut [0u8; 7]).to_string()
 }
 
 /// `A -> 0`, case-insensitive. Returns `None` for empty or out-of-range input.

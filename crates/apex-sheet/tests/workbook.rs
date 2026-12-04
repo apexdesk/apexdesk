@@ -516,3 +516,50 @@ fn many_formulas_load_calculated_and_linked() {
     assert_eq!(v(&w, 1, 4), Value::Number((N - 32) as f64));
     assert_eq!(v(&w, 2, 4), Value::Number(560.0));
 }
+
+/// Exact lookups over a range searched twice in a formula: the second
+/// goes through the range's index and must answer as the scan does
+/// (first match, text without case, numbers apart from text, wildcards).
+#[test]
+fn exact_lookups_indexed_as_scanned() {
+    let mut w = wb();
+    let fixed: &[&str] = &["apple", "=1/0", "Banana", "7", "=\"7\"", "TRUE", "banana", "7", "a*b", "axb", "=\"\""];
+    for r in 0..100u32 {
+        let cell = CellRef::new(r, 0);
+        match fixed.get(r as usize) {
+            Some(v) => w.set_input(0, cell, v),
+            // A50 stays empty.
+            None if r == 49 => {}
+            None => w.set_input(0, cell, &(100 + r).to_string()),
+        }
+        w.set_input(0, CellRef::new(r, 1), &(r + 1).to_string());
+    }
+    let twice = |w: &mut Workbook, f: &str| {
+        w.set_input(0, c("D1"), &format!("=IFERROR({f},\"na\")&\"|\"&IFERROR({f},\"na\")"));
+        show(w, "D1")
+    };
+    let m = |k: &str| format!("MATCH({k},A1:A100,0)");
+    assert_eq!(twice(&mut w, &m("\"banana\"")), "3|3");
+    assert_eq!(twice(&mut w, &m("\"BANANA\"")), "3|3");
+    assert_eq!(twice(&mut w, &m("7")), "4|4");
+    assert_eq!(twice(&mut w, &m("\"7\"")), "5|5");
+    assert_eq!(twice(&mut w, &m("TRUE")), "6|6");
+    assert_eq!(twice(&mut w, &m("\"\"")), "11|11");
+    assert_eq!(twice(&mut w, &m("150")), "51|51");
+    assert_eq!(twice(&mut w, &m("9999")), "na|na");
+    assert_eq!(twice(&mut w, &m("-0")), "na|na");
+    // Wildcards: "a?b" finds "a*b" as a pattern.
+    assert_eq!(twice(&mut w, &m("\"a?b\"")), "9|9");
+    assert_eq!(twice(&mut w, &m("\"b*\"")), "3|3");
+    assert_eq!(twice(&mut w, "VLOOKUP(\"BaNaNa\",A1:B100,2,FALSE)"), "3|3");
+    assert_eq!(twice(&mut w, "VLOOKUP(7,A1:B100,2,FALSE)"), "4|4");
+    // XLOOKUP: exact without wildcards unless mode 2; last to first.
+    assert_eq!(twice(&mut w, "XLOOKUP(\"a?b\",A1:A100,B1:B100)"), "na|na");
+    assert_eq!(twice(&mut w, "XLOOKUP(\"a?b\",A1:A100,B1:B100,,2)"), "9|9");
+    assert_eq!(twice(&mut w, "XLOOKUP(\"a*b\",A1:A100,B1:B100)"), "9|9");
+    assert_eq!(twice(&mut w, "XLOOKUP(7,A1:A100,B1:B100,,0,-1)"), "8|8");
+    assert_eq!(twice(&mut w, "XLOOKUP(\"banana\",A1:A100,B1:B100,,0,-1)"), "7|7");
+    // Not there: the next larger value still.
+    assert_eq!(twice(&mut w, "XLOOKUP(150.5,A1:A100,B1:B100,,1)"), "52|52");
+    assert_eq!(twice(&mut w, "XLOOKUP(150,A1:A100,B1:B100,,1)"), "51|51");
+}

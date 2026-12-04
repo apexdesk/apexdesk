@@ -27,8 +27,8 @@ pub(crate) mod page;
 
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 // Logical pixels per point for column widths and row heights.
-const COL_PX_PER_PT: f32 = 88.0 / 64.0;
-const ROW_PX_PER_PT: f32 = 22.0 / 15.0;
+const COL_PX_PER_PT: f32 = 96.0 / 72.0;
+const ROW_PX_PER_PT: f32 = 96.0 / 72.0;
 /// Empty styled repeats above this are treated as "rest of sheet" filler.
 const MAX_STYLED_REPEAT: u32 = 1024;
 /// Blank formatted cells a sheet keeps before dropping invisible ones.
@@ -880,6 +880,9 @@ fn read_styles(xml: &str, st: &mut Styles) {
         let ev = r.next();
         match ev {
             Ev::Eof => break,
+            // The styles all come before the body (ODF): the cells are not
+            // read twice.
+            Ev::Start(t) if t.name == "office:body" => break,
             Ev::Start(t) if t.name == "office:styles" => common = true,
             Ev::End("office:styles") => common = false,
             Ev::Start(t) | Ev::Empty(t) => {

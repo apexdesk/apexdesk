@@ -70,8 +70,7 @@ fn swap_rb(c: u32) -> u32 {
     ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
 
-const COL_SCALE: f32 = 88.0 / 64.0;
-const ROW_SCALE: f32 = 22.0 / 15.0;
+use apex_sheet::sheet::{COL_SCALE, ROW_SCALE};
 
 fn error_code(k: ErrorKind) -> i32 {
     match k {

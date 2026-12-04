@@ -12,9 +12,10 @@ use crate::xml::{Ev, HEADER, Reader, Tag, esc};
 use crate::zip::{ZipReader, ZipWriter};
 use crate::{Error, parse_hex_color};
 
-// Unit conversions between Excel units and our logical pixels.
-const COL_SCALE: f32 = 88.0 / 64.0;
-pub(crate) const ROW_SCALE: f32 = 22.0 / 15.0;
+// Unit conversions between Excel units and our logical pixels (one
+// definition, shared with the VBA engine and the macro recorder).
+use apex_sheet::sheet::COL_SCALE;
+pub(crate) use apex_sheet::sheet::ROW_SCALE;
 
 /// A sheet's default row height or column width as read, kept usable:
 /// none (or infinite) would have every row or column of the sheet shown.
@@ -22,14 +23,38 @@ pub(crate) fn default_size(v: f32, fallback: f32) -> f32 {
     if v.is_finite() { v.clamp(4.0, apex_sheet::sheet::MAX_SIZE) } else { fallback }
 }
 
+/// A column's pixels from its width in the file (characters of 7 pixels,
+/// the padding included), as Excel shows it: trunc((256w + 18) / 256 * 7).
 pub(crate) fn width_from_chars(w: f32) -> f32 {
-    ((w * 7.0 + 5.0).round() * COL_SCALE).max(0.0)
+    if !w.is_finite() {
+        return 0.0;
+    }
+    ((w * 256.0 + 18.0) / 256.0 * 7.0).floor().max(0.0) * COL_SCALE
+}
+
+/// The default column of a base width (characters without the padding):
+/// 5 pixels of padding, rounded up to 8 as Excel does (8 gives 64).
+pub(crate) fn width_from_base(w: f32) -> f32 {
+    if !w.is_finite() {
+        return 0.0;
+    }
+    (((w * 7.0 + 5.0) / 8.0).ceil() * 8.0).max(0.0) * COL_SCALE
 }
 
 /// A width in characters, at most 255 (the schema's limit; Excel caps
-/// column widths there too).
+/// column widths there too): what `width_from_chars` reads back as the
+/// same pixels.
 fn width_to_chars(px: f32) -> f32 {
-    (((px / COL_SCALE - 5.0) / 7.0 * 100.0).round() / 100.0).min(255.0)
+    ((px.max(0.0) / COL_SCALE).round() / 7.0 * 256.0).floor().min(255.0 * 256.0) / 256.0
+}
+
+/// A cell's style attribute, none for the default style.
+struct StyleAttr(u32);
+
+impl std::fmt::Display for StyleAttr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 != 0 { write!(f, r#" s="{}""#, self.0) } else { Ok(()) }
+    }
 }
 
 /// Shared strings: `Arc<str>` values and the runs of the rich ones.
@@ -99,10 +124,12 @@ pub(crate) fn resolve_target(base_dir: &str, target: &str) -> String {
 pub fn read(data: &[u8]) -> Result<Workbook, Error> {
     let z = ZipReader::new(data)?;
     let mut wb = Workbook::empty();
-    let rels = z.read_string("xl/_rels/workbook.xml.rels").map(|s| read_rels(&s)).unwrap_or_default();
+    // The workbook's relationships, read and parsed once.
+    let rels_xml = z.read_string("xl/_rels/workbook.xml.rels").unwrap_or_default();
+    let typed_rels = crate::xlsx_notes::read_rels(&rels_xml);
+    let rels: HashMap<String, String> = typed_rels.iter().map(|(id, (_, target, _))| (id.clone(), target.clone())).collect();
     let theme_path = rels.values().find(|t| t.contains("theme/")).map_or_else(|| "xl/theme/theme1.xml".to_string(), |t| resolve_target("xl", t));
     let theme = z.read_string(&theme_path).map(|s| crate::theme_xml::read_theme(&s)).unwrap_or_default();
-    let typed_rels = z.read_string("xl/_rels/workbook.xml.rels").map(|s| crate::xlsx_notes::read_rels(&s)).unwrap_or_default();
     let checkboxes = crate::xlsx_incell::read_checkbox_complements(&z, &typed_rels);
     let pictures = crate::xlsx_incell::read_cell_pictures(&z, &typed_rels);
     let (xfs, dxfs) = match z.read_string("xl/styles.xml") {
@@ -113,11 +140,10 @@ pub fn read(data: &[u8]) -> Result<Workbook, Error> {
         }
     };
     let strings = z.read_string("xl/sharedStrings.xml").map(|s| read_shared_strings(&s, &wb.cell_styles.theme)).unwrap_or_default();
-    let persons = z
-        .read_string("xl/_rels/workbook.xml.rels")
-        .ok()
-        .and_then(|x| crate::xlsx_notes::read_rels(&x).into_values().find(|(t, _, _)| t == crate::xlsx_threaded::REL_PERSON))
-        .and_then(|(_, target, _)| z.read_string(&resolve_target("xl", &target)).ok())
+    let persons = typed_rels
+        .values()
+        .find(|(t, _, _)| t == crate::xlsx_threaded::REL_PERSON)
+        .and_then(|(_, target, _)| z.read_string(&resolve_target("xl", target)).ok())
         .map(|x| crate::xlsx_threaded::read_persons(&x))
         .unwrap_or_default();
     let wbxml = z.read_string("xl/workbook.xml")?;
@@ -252,7 +278,7 @@ pub fn read(data: &[u8]) -> Result<Workbook, Error> {
     crate::xlsx_keep::read(&z, &wbxml, &paths, &pivots.handled, &mut wb);
     crate::xlsx_slicer::read(&z, &wbxml, &paths, &pivots.tables, &mut wb);
     crate::xlsx_model::read_xlsx(&wbxml, &mut wb);
-    wb.macros = crate::macro_parts::read(&z, "xl", &z.read_string("xl/_rels/workbook.xml.rels").unwrap_or_default());
+    wb.macros = crate::macro_parts::read(&z, "xl", &rels_xml);
     wb.finish_load();
     Ok(wb)
 }
@@ -565,7 +591,7 @@ fn read_sheet_piece(xml: &str, st: &mut SheetState, sh: &mut Sheet, theme: &apex
                 if let Some(w) = t.attr("defaultColWidth").and_then(|v| v.parse::<f32>().ok()) {
                     sh.default_col_width = default_size(width_from_chars(w), apex_sheet::sheet::DEFAULT_COL_WIDTH);
                 } else if let Some(w) = t.attr("baseColWidth").and_then(|v| v.parse::<f32>().ok()) {
-                    sh.default_col_width = default_size(width_from_chars(w + 0.71), apex_sheet::sheet::DEFAULT_COL_WIDTH);
+                    sh.default_col_width = default_size(width_from_base(w), apex_sheet::sheet::DEFAULT_COL_WIDTH);
                 }
             }
             Ev::Start(t) | Ev::Empty(t) if t.local() == "col" => {
@@ -1237,7 +1263,7 @@ fn write_sheet(wb: &Workbook, si: usize, sh: &Sheet, dxfs: &[apex_sheet::data::C
     s.push_str("</sheetViews>");
     let def_h = sh.default_row_height / ROW_SCALE;
     let _ = write!(s, r#"<sheetFormatPr defaultRowHeight="{}""#, (def_h * 100.0).round() / 100.0);
-    if (sh.default_col_width - 88.0).abs() > 0.5 {
+    if (sh.default_col_width - apex_sheet::sheet::DEFAULT_COL_WIDTH).abs() > 0.5 {
         let _ = write!(s, r#" defaultColWidth="{}""#, width_to_chars(sh.default_col_width));
     }
     for (attr, levels) in [("outlineLevelRow", &sh.row_levels), ("outlineLevelCol", &sh.col_levels)] {
@@ -1303,8 +1329,9 @@ fn write_sheet(wb: &Workbook, si: usize, sh: &Sheet, dxfs: &[apex_sheet::data::C
         }
         s.push('>');
         for (c, cell) in cells {
-            let a1 = CellRef::new(r, c).to_a1();
-            let style = if cell.style != 0 { format!(r#" s="{}""#, cell.style) } else { String::new() };
+            // Both written straight into the part, not made per cell.
+            let a1 = CellRef::new(r, c);
+            let style = StyleAttr(cell.style);
             match &cell.content {
                 Content::Empty => {
                     let _ = write!(s, r#"<c r="{}"{}/>"#, a1, style);
@@ -1403,6 +1430,21 @@ mod tests {
     use super::*;
     use apex_sheet::sheet::{ROTATION_STACKED, border};
     use apex_sheet::{Borders, HAlign, Line, LineStyle};
+
+    /// Column widths as Excel shows them at 100% (64 pixels for its
+    /// default 8.43 characters), and whole pixels back as written.
+    #[test]
+    fn column_widths_in_excel_pixels() {
+        assert_eq!(width_from_chars(9.140625), 64.0);
+        assert_eq!(width_from_chars(0.0), 0.0);
+        assert_eq!(width_from_base(8.0), 64.0);
+        assert_eq!(width_from_base(10.0), 80.0);
+        assert_eq!(width_to_chars(64.0), 9.140625);
+        // 255 characters at most: 1785 pixels.
+        for px in 0..=1785 {
+            assert_eq!(width_from_chars(width_to_chars(px as f32)), px as f32, "{px}");
+        }
+    }
 
     #[test]
     fn cells_read_apart_match_cells_read_in_order() {

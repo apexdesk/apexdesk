@@ -18,11 +18,10 @@ pub(crate) const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocu
 
 /// EMU per pixel at 96 dpi.
 const EMU_PX: f32 = 9525.0;
-/// Sheet pixels per Excel pixel: our cells are wider and taller than
-/// Excel's, so anchors scale to land on the same place of the same cell
-/// while pictures keep their real size.
-pub(crate) const SX: f32 = 88.0 / 64.0;
-pub(crate) const SY: f32 = 22.0 / 20.0;
+/// Sheet pixels per Excel pixel (anchors scale by these while pictures
+/// keep their real size); the sheet's pixels are Excel's now, so both 1.
+pub(crate) const SX: f32 = apex_sheet::sheet::COL_SCALE;
+pub(crate) const SY: f32 = 1.0;
 /// Pictures read from one sheet at most (hostile files).
 const MAX_PICTURES: usize = 10_000;
 
@@ -845,7 +844,7 @@ pub(crate) mod tests {
     pub(crate) fn sample() -> Workbook {
         let mut wb = Workbook::new();
         wb.set_input(0, CellRef::new(0, 0), "x");
-        wb.sheets[0].col_widths.insert(2, 137.5);
+        wb.sheets[0].col_widths.insert(2, 138.0);
         let data = png();
         let mut a = SheetImage::new(data.clone(), ImageFormat::Png, CellRef::new(1, 1), 120.0, 80.0);
         a.dx = 11.0;

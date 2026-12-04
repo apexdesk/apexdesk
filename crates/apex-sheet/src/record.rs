@@ -582,9 +582,8 @@ fn row_height(px: f32) -> String {
     format!("RowHeight = {}", number(((px / ROW_SCALE * 4.0).round() / 4.0) as f64))
 }
 
-/// Sheet pixels per Excel unit, as in the VBA engine.
-const COL_SCALE: f32 = 88.0 / 64.0;
-const ROW_SCALE: f32 = 22.0 / 15.0;
+// Sheet pixels per Excel unit, as in the VBA engine.
+use crate::sheet::{COL_SCALE, ROW_SCALE};
 
 fn not_recorded(label: &str) -> String {
     format!("Not recorded: {}", label.strip_prefix("undo.").unwrap_or(label).replace('_', " "))

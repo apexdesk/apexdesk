@@ -541,7 +541,7 @@ fn read_sheet(z: &ZipReader, part: &str, d: &[u8], wb: &mut Workbook, si: usize,
                 if let (Some(_), Some(w), Some(h)) = (c.u32(), c.u16(), c.u16()) {
                     let sh = &mut wb.sheets[si];
                     if w > 0 {
-                        sh.default_col_width = crate::xlsx::default_size(crate::xlsx::width_from_chars(f32::from(w) + 0.71), apex_sheet::sheet::DEFAULT_COL_WIDTH);
+                        sh.default_col_width = crate::xlsx::default_size(crate::xlsx::width_from_base(f32::from(w)), apex_sheet::sheet::DEFAULT_COL_WIDTH);
                     }
                     if h > 0 {
                         sh.default_row_height = (f32::from(h) / 20.0 * crate::xlsx::ROW_SCALE).round().max(8.0);

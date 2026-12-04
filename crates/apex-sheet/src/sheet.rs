@@ -458,8 +458,15 @@ impl StyleTable {
     }
 }
 
-pub const DEFAULT_COL_WIDTH: f32 = 88.0;
-pub const DEFAULT_ROW_HEIGHT: f32 = 22.0;
+/// A sheet's logical pixel is a 96-dpi pixel, as in Excel at 100%: a
+/// default column is 64 of them and a default row 20 (15 points).
+pub const DEFAULT_COL_WIDTH: f32 = 64.0;
+pub const DEFAULT_ROW_HEIGHT: f32 = 20.0;
+/// Sheet pixels per Excel column pixel (the readers, writers and VBA share
+/// these).
+pub const COL_SCALE: f32 = 1.0;
+/// Sheet pixels per point of row height (96 dpi).
+pub const ROW_SCALE: f32 = 96.0 / 72.0;
 /// The largest row height or column width, in points.
 pub const MAX_SIZE: f32 = 4000.0;
 

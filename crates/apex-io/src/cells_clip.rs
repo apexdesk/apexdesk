@@ -18,8 +18,8 @@ use crate::html_in::{align_word, color, declarations, decode, family, inline_css
 
 /// The defined name that marks where the copied cells are in the .xlsx.
 const CLIP_NAME: &str = "ApexDeskClip";
-/// Logical pixels of a column per CSS pixel (88 for Excel's 64).
-const COL_SCALE: f32 = 88.0 / 64.0;
+// Logical pixels of a column per CSS pixel.
+use apex_sheet::sheet::COL_SCALE;
 /// Size of cells that name none, in points.
 const DEFAULT_PT: f32 = 11.0;
 
@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(b.4.color, Some(0xFF0000));
         assert_eq!(b.4.halign, HAlign::Center);
         assert_eq!(cell(&h, 1, 0).3, "Total");
-        assert_eq!(h.col_widths, vec![(0, 88.0), (1, 176.0)]);
+        assert_eq!(h.col_widths, vec![(0, 64.0), (1, 128.0)]);
     }
 
     #[test]
@@ -823,7 +823,7 @@ mod tests {
         assert_eq!(&*a.4.num_fmt, "0.00");
         assert_eq!(a.4.font.as_deref(), Some("Liberation Sans"));
         assert_eq!(a.4.font_size, 0);
-        assert_eq!(h.col_widths, vec![(0, 88.0), (1, 88.0)]);
+        assert_eq!(h.col_widths, vec![(0, 64.0), (1, 64.0)]);
         let lo = "<table><tr><td bgcolor=\"#C0C0C0\" align=\"right\" sdval=\"3\"><b><font face=\"Liberation Sans\" color=\"#0000FF\">3</font></b></td><td>a<br>b</td></tr></table>";
         let h = read_html(lo).unwrap();
         let a = cell(&h, 0, 0);

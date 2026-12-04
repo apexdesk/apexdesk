@@ -77,8 +77,8 @@ fn edits(wb: &mut Workbook) {
         s.font_size = 140;
     });
     wb.execute(Op::Merges { sheet: 0, merges: vec![r("D1:E1")] });
-    wb.execute(Op::ColWidths { sheet: 0, sizes: vec![(1, Some((15.0 * 7.0 + 5.0) * 88.0 / 64.0)), (2, Some((15.0 * 7.0 + 5.0) * 88.0 / 64.0))] });
-    wb.execute(Op::RowHeights { sheet: 0, sizes: vec![(3, Some(30.0 * 22.0 / 15.0))] });
+    wb.execute(Op::ColWidths { sheet: 0, sizes: vec![(1, Some((15.0 * 7.0 + 5.0) * apex_sheet::sheet::COL_SCALE)), (2, Some((15.0 * 7.0 + 5.0) * apex_sheet::sheet::COL_SCALE))] });
+    wb.execute(Op::RowHeights { sheet: 0, sizes: vec![(3, Some(30.0 * apex_sheet::sheet::ROW_SCALE))] });
     wb.execute(Op::InsertRows { sheet: 0, at: 5, count: 2 });
     wb.execute(Op::DeleteCols { sheet: 0, at: 6, count: 1 });
     wb.set_inputs(0, vec![(c("A10"), "b".into()), (c("B10"), "1".into()), (c("A11"), "a".into()), (c("B11"), "2".into()), (c("A12"), "c".into()), (c("B12"), "2".into())]);

@@ -565,6 +565,8 @@ funcs! {
 
 mod array;
 mod database;
+mod lookup_index;
+pub(crate) use lookup_index::Scope as LookupScope;
 mod groupby;
 pub mod google;
 mod gquery;
@@ -975,6 +977,19 @@ impl Tab<'_> {
             Tab::R(ctx, s, rg) => ctx.value(*s, CellRef::new(rg.start.row + r as u32, rg.start.col + c as u32)),
             Tab::A(m) => m.get(r, c).clone(),
         }
+    }
+
+    /// The cells of a range of a single row or column (`first`: the
+    /// first column, or row when not `down`, of any range).
+    fn line(&self, first: Option<bool>) -> Option<(&dyn EvalContext, usize, Range)> {
+        let Tab::R(ctx, s, r) = self else { return None };
+        let r = match first {
+            Some(true) => Range { start: r.start, end: CellRef::new(r.end.row, r.start.col) },
+            Some(false) => Range { start: r.start, end: CellRef::new(r.start.row, r.end.col) },
+            None if r.rows() == 1 || r.cols() == 1 => *r,
+            None => return None,
+        };
+        Some((*ctx, *s, r))
     }
 
     /// Element `i` of a single row or column (row-major otherwise).
@@ -2032,18 +2047,16 @@ impl<'a> Env<'a> {
             Sum => num_ok(self.fold_numbers(a, 0.0, |x, y| x + y)?),
             Product => num_ok(self.fold_numbers(a, 1.0, |x, y| x * y)?),
             Average => {
-                let mut v = Vec::new();
-                self.numbers(a, &mut v)?;
-                if v.is_empty() {
+                let (sum, n) = self.fold_numbers(a, (0.0, 0usize), |(s, n), x| (s + x, n + 1))?;
+                if n == 0 {
                     return Err(ErrorKind::Div0);
                 }
-                num_ok(v.iter().sum::<f64>() / v.len() as f64)
+                num_ok(sum / n as f64)
             }
             Min | Max => {
-                let mut v = Vec::new();
-                self.numbers(a, &mut v)?;
-                let r = if f == Min { v.iter().cloned().fold(f64::INFINITY, f64::min) } else { v.iter().cloned().fold(f64::NEG_INFINITY, f64::max) };
-                Value::Number(if v.is_empty() { 0.0 } else { r })
+                let (start, pick): (f64, fn(f64, f64) -> f64) = if f == Min { (f64::INFINITY, f64::min) } else { (f64::NEG_INFINITY, f64::max) };
+                let (r, n) = self.fold_numbers(a, (start, 0usize), |(r, n), x| (pick(r, x), n + 1))?;
+                Value::Number(if n == 0 { 0.0 } else { r })
             }
             Median => {
                 let mut v = Vec::new();
@@ -2458,7 +2471,10 @@ impl<'a> Env<'a> {
                     return Err(if idx < 1 { ErrorKind::Value } else { ErrorKind::Ref });
                 }
                 let at = |i: usize, j: usize| if vertical { t.get(i, j) } else { t.get(j, i) };
-                let pos = lookup_pos(len as u32, |i| at(i as usize, 0), &key, if approx { 1 } else { 0 }, &self.locale)?;
+                let pos = match (!approx).then(|| indexed(t.line(Some(vertical)), &key, true)).flatten() {
+                    Some(found) => found.ok_or(ErrorKind::Na)?.0,
+                    None => lookup_pos(len as u32, |i| at(i as usize, 0), &key, if approx { 1 } else { 0 }, &self.locale)?,
+                };
                 // An empty cell found stays empty for what uses it
                 // (ISBLANK(VLOOKUP(...)), VLOOKUP(...)&""); alone it shows 0.
                 at(pos as usize, idx as usize - 1)
@@ -2481,7 +2497,14 @@ impl<'a> Env<'a> {
                 if (vertical && ret.rows() != len) || (!vertical && ret.cols() != len) {
                     return Err(ErrorKind::Value);
                 }
-                match xmatch(len, |i| look.nth(i), &key, mode, search, &self.locale) {
+                // Exact matches through the range's index; a miss of an
+                // approximate mode still looks for the next value.
+                let found = match indexed(look.line(None), &key, mode == 2) {
+                    Some(Some((first, last))) => Some((if search < 0 { last } else { first }) as usize),
+                    Some(None) if mode == 0 || mode == 2 => None,
+                    _ => xmatch(len, |i| look.nth(i), &key, mode, search, &self.locale),
+                };
+                match found {
                     Some(i) => {
                         let m = if vertical {
                             Matrix::new(1, ret.cols(), (0..ret.cols()).map(|c| ret.get(i, c)).collect())
@@ -2508,7 +2531,11 @@ impl<'a> Env<'a> {
                 if t.cols() != 1 && t.rows() != 1 {
                     return Err(ErrorKind::Na);
                 }
-                Value::Number((lookup_pos(t.len() as u32, |i| t.nth(i as usize), &key, mode, &self.locale)? + 1) as f64)
+                let pos = match (mode == 0).then(|| indexed(t.line(None), &key, true)).flatten() {
+                    Some(found) => found.ok_or(ErrorKind::Na)?.0,
+                    None => lookup_pos(t.len() as u32, |i| t.nth(i as usize), &key, mode, &self.locale)?,
+                };
+                Value::Number((pos + 1) as f64)
             }
             Index => {
                 need(2, 4)?;
@@ -2979,12 +3006,38 @@ impl<'a> Env<'a> {
     }
 }
 
+/// The first and last positions of `key` in `line` (a range's single
+/// row or column) by its index, when it has one: none when the key has
+/// wildcards and `wild` says they count (the caller searches).
+fn indexed(line: Option<(&dyn EvalContext, usize, Range)>, key: &Value, wild: bool) -> Option<Option<(u32, u32)>> {
+    if wild && matches!(key, Value::Text(t) if t.contains(['*', '?'])) {
+        return None;
+    }
+    let (ctx, s, r) = line?;
+    lookup_index::find(ctx, s, r, key)
+}
+
+/// The formula's budget of cells is spent: what reads cells gets #NUM!.
+fn spent() -> bool {
+    EVAL_BASE.with(|b| b.get().1) > 0 && ARRAY_LEFT.with(Cell::get) == 0
+}
+
 /// Finds the index of `key` in a 1-D sequence. `mode`: 0 exact,
 /// 1 largest <= key (sorted ascending), -1 smallest >= key (sorted descending).
 pub(crate) fn lookup_pos(len: u32, get: impl Fn(u32) -> Value, key: &Value, mode: i32, loc: &Locale) -> R<u32> {
     if mode == 0 {
         let crit = Criteria::exact(key.clone(), loc);
-        return (0..len).find(|&i| crit.matches(&get(i))).ok_or(ErrorKind::Na);
+        for i in 0..len {
+            let v = get(i);
+            if crit.matches(&v) {
+                return Ok(i);
+            }
+            // Out of budget: the rest would be #NUM! too.
+            if matches!(v, Value::Error(ErrorKind::Num)) && spent() {
+                return Err(ErrorKind::Num);
+            }
+        }
+        return Err(ErrorKind::Na);
     }
     // A binary search, as Excel does: on unsorted data the answer is
     // Excel's, not the first run a scan would find. Values of another type
@@ -3020,6 +3073,9 @@ pub(crate) fn xmatch(len: usize, get: impl Fn(usize) -> Value, key: &Value, mode
         let v = get(i);
         if crit.matches(&v) {
             return Some(i);
+        }
+        if matches!(v, Value::Error(ErrorKind::Num)) && spent() {
+            return None;
         }
         if mode == 1 || mode == -1 {
             let same = std::mem::discriminant(&v) == std::mem::discriminant(key);
