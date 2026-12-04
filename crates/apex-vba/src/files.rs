@@ -278,8 +278,29 @@ static PROTECTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new
 /// The program's own folders and files, which macros never read nor
 /// change (a macro writing them would run its code at every start).
 pub fn protect(paths: impl IntoIterator<Item = PathBuf>) {
-    let list: Vec<String> = paths.into_iter().filter(|p| p.is_absolute() && p.parent().is_some()).map(|p| fold(&canonical(&p).unwrap_or(p))).collect();
+    let list: Vec<String> = paths.into_iter().filter(|p| p.is_absolute() && p.parent().is_some()).map(|p| fold(&canonical_within(&p))).collect();
     *PROTECTED.lock().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// `p` with the links of its longest existing part followed and the rest
+/// as written: a folder made later is then compared as macros reach it
+/// (on macOS the temporary folder is behind a link, /var to /private/var).
+fn canonical_within(p: &Path) -> PathBuf {
+    let mut rest: Vec<OsString> = Vec::new();
+    let mut head = p.to_path_buf();
+    loop {
+        if let Ok(mut real) = canonical(&head) {
+            real.extend(rest.iter().rev());
+            return real;
+        }
+        match head.file_name() {
+            Some(n) => {
+                rest.push(n.to_owned());
+                head.pop();
+            }
+            None => return p.to_path_buf(),
+        }
+    }
 }
 
 /// A path to compare as Windows and macOS do, ignoring case.
@@ -1673,6 +1694,16 @@ mod tests {
         }
         assert!(files.reach(&dir.join("Config2/x"), true).is_ok());
         assert!(files.reach(&book.join("out.txt"), true).is_ok());
+        // A folder not made yet, named through a link, is still protected
+        // once made.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&dir, &link).unwrap();
+            protect([link.join("Later")]);
+            assert!(files.reach(&dir.join("Later/settings"), true).is_err());
+            assert!(files.reach(&dir.join("Later"), false).is_err());
+        }
         protect([]);
         let _ = fs::remove_dir_all(&dir);
     }

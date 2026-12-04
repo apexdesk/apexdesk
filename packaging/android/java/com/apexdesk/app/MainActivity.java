@@ -11,6 +11,7 @@ import android.os.Environment;
 import android.provider.Settings;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.database.Cursor;
 import android.view.DisplayCutout;
@@ -156,7 +157,10 @@ public class MainActivity extends NativeActivity {
      */
     private String resolve(Uri uri, boolean writable) {
         if (ContentResolver.SCHEME_FILE.equals(uri.getScheme())) {
-            return uri.getPath();
+            // Another app may name this app's own files (its settings,
+            // copies of others' documents): never opened that way.
+            String path = uri.getPath();
+            return path == null || isPrivatePath(path) ? null : path;
         }
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
             return null;
@@ -190,25 +194,76 @@ public class MainActivity extends NativeActivity {
         return copy.getPath();
     }
 
-    /** Where a document of the shared storage is, if the provider tells. */
+    /**
+     * Where a document of the shared storage is, if the provider tells:
+     * only the system's storage and media providers are asked (any app's
+     * provider could name any path), and never a path of this app's own.
+     */
     private String realPath(Uri uri) {
+        String path = null;
         try {
-            if ("com.android.externalstorage.documents".equals(uri.getAuthority()) && DocumentsContract.isDocumentUri(this, uri)) {
+            String authority = uri.getAuthority();
+            if ("com.android.externalstorage.documents".equals(authority) && DocumentsContract.isDocumentUri(this, uri)) {
                 String[] id = DocumentsContract.getDocumentId(uri).split(":", 2);
                 if (id.length == 2 && "primary".equalsIgnoreCase(id[0])) {
-                    return Environment.getExternalStorageDirectory() + "/" + id[1];
+                    path = Environment.getExternalStorageDirectory() + "/" + id[1];
+                } else if (id.length == 2) {
+                    path = "/storage/" + id[0] + "/" + id[1];
                 }
-                return id.length == 2 ? "/storage/" + id[0] + "/" + id[1] : null;
-            }
-            try (Cursor c = getContentResolver().query(uri, new String[] { "_data" }, null, null, null)) {
-                if (c != null && c.moveToFirst() && !c.isNull(0)) {
-                    return c.getString(0);
+            } else if (MediaStore.AUTHORITY.equals(authority)) {
+                try (Cursor c = getContentResolver().query(uri, new String[] { "_data" }, null, null, null)) {
+                    if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                        path = c.getString(0);
+                    }
                 }
             }
         } catch (Exception e) {
             // Providers without the column, or that refuse the query.
         }
-        return null;
+        return path == null || isPrivatePath(path) ? null : path;
+    }
+
+    /**
+     * Whether `path` (its links followed) is this app's own (its data
+     * folder, its folders on the shared storage) or the system's (/proc,
+     * /sys, /dev). Unreadable paths count as private.
+     */
+    private boolean isPrivatePath(String path) {
+        String real;
+        try {
+            real = new File(path).getCanonicalPath();
+        } catch (Exception e) {
+            return true;
+        }
+        ArrayList<String> roots = new ArrayList<>();
+        roots.add(getApplicationInfo().dataDir);
+        roots.add(getFilesDir().getParent());
+        File external = getExternalFilesDir(null);
+        if (external != null && external.getParentFile() != null) {
+            roots.add(external.getParentFile().getPath());
+        }
+        File externalCache = getExternalCacheDir();
+        if (externalCache != null) {
+            roots.add(externalCache.getPath());
+        }
+        roots.add("/proc");
+        roots.add("/sys");
+        roots.add("/dev");
+        for (String root : roots) {
+            if (root == null) {
+                continue;
+            }
+            String r;
+            try {
+                r = new File(root).getCanonicalPath();
+            } catch (Exception e) {
+                r = root;
+            }
+            if (real.equals(r) || real.startsWith(r.endsWith("/") ? r : r + "/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The file's name as the other app shows it, safe as a file name. */

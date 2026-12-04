@@ -47,8 +47,10 @@ pub fn get(url: &str) -> Result<Vec<u8>, Error> {
         let resp = match agent.get(&at).header("Accept", "application/json, text/html, text/csv, application/xml, */*").call() {
             Ok(r) => r,
             // The proxy wants a sign-in ureq can't give (Negotiate or NTLM).
-            Err(ureq::Error::StatusCode(407)) if hops == 0 => return curl(url),
-            Err(ureq::Error::ConnectProxyFailed(m)) if hops == 0 && m.contains("407") => return curl(url),
+            // Without a proxy the 407 is the server's own, and curl would look
+            // the name up again, unchecked: no going round the check that way.
+            Err(ureq::Error::StatusCode(407)) if hops == 0 && (!direct || lan) => return curl(url),
+            Err(ureq::Error::ConnectProxyFailed(m)) if hops == 0 && (!direct || lan) && m.contains("407") => return curl(url),
             Err(ureq::Error::HostNotFound) if direct && !lan => return Err(Error::Network(format!("{at}: not found, or an address of this computer or the local network"))),
             Err(e) => return Err(Error::Network(format!("{at}: {e}"))),
         };

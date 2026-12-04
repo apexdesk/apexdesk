@@ -587,9 +587,10 @@ fn route(srv: &Server, req: &Request, body: &mut dyn Read, ip: IpAddr) -> Reply 
 
 /// Whether the request is for a name this server goes by: an address
 /// (never another site's), localhost, a `--host` name, or any when
-/// listening on the network without `--host`.
+/// listening on the network without `--host`. A request without a name
+/// (HTTP/1.1 requires one) is refused.
 fn host_ok(srv: &Server, req: &Request) -> bool {
-    let Some(host) = req.header("host") else { return true };
+    let Some(host) = req.header("host") else { return false };
     let host = host.trim().to_ascii_lowercase();
     let name = match host.strip_prefix('[') {
         Some(r) => r.split(']').next().unwrap_or(""),
@@ -977,6 +978,7 @@ mod tests {
         for (host, ok) in [("127.0.0.1:8080", true), ("[::1]:8080", true), ("localhost:8080", true), ("Office.Example.com.", true), ("evil.example:8080", false)] {
             assert_eq!(host_ok(&srv, &request(&[("Host", host)])), ok, "{host}");
         }
+        assert!(!host_ok(&srv, &request(&[])));
     }
 
     /// A slow client runs out of time instead of holding the connection.

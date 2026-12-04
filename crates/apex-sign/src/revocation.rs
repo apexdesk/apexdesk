@@ -196,12 +196,12 @@ impl Ocsp {
     }
 
     /// The certificate that signed the response: the issuer itself, or
-    /// one it authorized to answer for it.
+    /// one it authorized to answer for it, valid when the response was made.
     fn signer(&self, issuer: &Cert, pool: &[Cert]) -> Option<Cert> {
         if self.named(issuer) && issuer.verifies(&self.tbs, &self.alg, &self.sig) {
             return Some(issuer.clone());
         }
-        self.certs.iter().chain(pool).find(|c| self.named(c) && c.eku.iter().any(|e| e == OCSP_SIGNING) && issuer.signed(c) && c.verifies(&self.tbs, &self.alg, &self.sig)).cloned()
+        self.certs.iter().chain(pool).find(|c| self.named(c) && c.eku.iter().any(|e| e == OCSP_SIGNING) && c.valid_at(self.produced) && issuer.signed(c) && c.verifies(&self.tbs, &self.alg, &self.sig)).cloned()
     }
 }
 

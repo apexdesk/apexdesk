@@ -139,7 +139,8 @@ pub(super) fn vouch(path: &Path) {
     if let Some(dir) = file.parent() {
         let _ = apex_fs::create_dir_all(dir);
     }
-    let _ = apex_fs::write(&file, lines[from..].join("\n") + "\n");
+    // Through a temporary and a rename: a crash halfway would lose the list.
+    let _ = apex_io::write_atomic(&file, (lines[from..].join("\n") + "\n").as_bytes());
 }
 
 fn vouched(path: &Path) -> bool {

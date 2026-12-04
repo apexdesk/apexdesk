@@ -351,6 +351,29 @@ fn revocation_answers() {
     assert!(revocation::check_crl(&crl, &pki.signer.cert, &pki.tsa.cert).is_none());
 }
 
+#[test]
+fn delegated_responder_valid_when_answering() {
+    let pki = pki();
+    // A responder the root authorized, valid from 1_700_000_000 to 2_000_000_000.
+    let eku = asn1::seq(&[&asn1::oid("1.3.6.1.5.5.7.3.9")]);
+    let responder = cert(15, "LTV Test OCSP", 5, Some((&pki.root.key, &pki.root.cert)), false, &[ext("2.5.29.37", &eku)]);
+    let answer = |produced: i64| {
+        let req = apex_sign::revocation::ocsp_request(&pki.signer.cert, &pki.root.cert);
+        let r = asn1::parse(&req).unwrap();
+        let cert_id = r.children().next().unwrap().children().next().unwrap().children().next().unwrap().children().next().unwrap().raw.to_vec();
+        let good = [0x80u8, 0x00];
+        let single = asn1::seq(&[&cert_id, &good, &asn1::generalized_time(produced)]);
+        let data = asn1::seq(&[&asn1::ctx(1, &[responder.cert.subject_der()]), &asn1::generalized_time(produced), &asn1::seq(&[&single])]);
+        let basic = apex_sign::cms::sign_x509(&responder.key, &data).unwrap();
+        let bytes = asn1::seq(&[&asn1::oid("1.3.6.1.5.5.7.48.1.1"), &asn1::octets(&basic)]);
+        asn1::seq(&[&asn1::tlv(0x0A, &[0]), &asn1::ctx(0, &[&bytes])])
+    };
+    let pool = [responder.cert.clone()];
+    assert!(apex_sign::revocation::check_ocsp(&answer(START), &pki.signer.cert, &pki.root.cert, &pool).is_some());
+    // Made after the responder's certificate expired.
+    assert!(apex_sign::revocation::check_ocsp(&answer(2_100_000_000), &pki.signer.cert, &pki.root.cert, &pool).is_none());
+}
+
 /// Against a free public authority (FreeTSA), when asked for.
 #[test]
 fn public_time_stamp() {

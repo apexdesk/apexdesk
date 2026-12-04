@@ -264,15 +264,37 @@ fn offset_bits(diff: usize) -> u32 {
     n.max(4)
 }
 
-/// Decompresses a CompressedContainer (None if it isn't one).
+/// The most a container may decompress to (a few bytes expand to 4096,
+/// so a small stream could otherwise fill the memory).
+const MAX_PLAIN: usize = 256 << 20;
+/// The most for the dir stream, which only lists the modules.
+const MAX_DIR: usize = 64 << 20;
+
+/// Why a container wasn't decompressed.
+#[derive(Debug, PartialEq, Eq)]
+enum Inflate {
+    Invalid,
+    TooBig,
+}
+
+/// Decompresses a CompressedContainer (None if it isn't one, or if it
+/// would be bigger than 256 MB).
 pub fn decompress(src: &[u8]) -> Option<Vec<u8>> {
+    inflate(src, MAX_PLAIN).ok()
+}
+
+/// Decompresses a CompressedContainer of at most `max` bytes.
+fn inflate(src: &[u8], max: usize) -> Result<Vec<u8>, Inflate> {
     if src.first() != Some(&1) {
-        return None;
+        return Err(Inflate::Invalid);
     }
-    let mut out = Vec::with_capacity(src.len() * 3);
+    let mut out = Vec::with_capacity(src.len().saturating_mul(3).min(max));
     let mut pos = 1;
     while pos + 2 <= src.len() {
-        let header = u16_at(src, pos)?;
+        if out.len() > max {
+            return Err(Inflate::TooBig);
+        }
+        let header = u16_at(src, pos).ok_or(Inflate::Invalid)?;
         let end = (pos + (header & 0x0FFF) as usize + 3).min(src.len());
         pos += 2;
         let start = out.len();
@@ -298,14 +320,14 @@ pub fn decompress(src: &[u8]) -> Option<Vec<u8>> {
                     out.push(src[pos]);
                     pos += 1;
                 } else {
-                    let token = u16_at(src, pos)? as usize;
+                    let token = u16_at(src, pos).ok_or(Inflate::Invalid)? as usize;
                     pos += 2;
                     let bits = offset_bits(out.len() - start);
                     let len = ((token & (0xFFFF >> bits)) + 3).min(4096 - (out.len() - start));
                     let off = (token >> (16 - bits)) + 1;
-                    let from = out.len().checked_sub(off)?;
+                    let from = out.len().checked_sub(off).ok_or(Inflate::Invalid)?;
                     if from < start {
-                        return None;
+                        return Err(Inflate::Invalid);
                     }
                     for k in 0..len {
                         out.push(out[from + k]);
@@ -315,7 +337,10 @@ pub fn decompress(src: &[u8]) -> Option<Vec<u8>> {
         }
         pos = end;
     }
-    Some(out)
+    if out.len() > max {
+        return Err(Inflate::TooBig);
+    }
+    Ok(out)
 }
 
 /// Compresses `data` into a CompressedContainer.
@@ -505,7 +530,7 @@ fn crlf(text: &str) -> String {
 pub fn read(bin: &[u8]) -> Result<VbaProject, Error> {
     let bad = || Error::new("not a valid VBA project");
     let mut ole = cfb::CompoundFile::open(Cursor::new(bin)).map_err(|e| Error::new(format!("invalid VBA project: {e}")))?;
-    let dir = stream(&mut ole, "/VBA/dir").and_then(|d| decompress(&d)).ok_or_else(bad)?;
+    let dir = stream(&mut ole, "/VBA/dir").and_then(|d| inflate(&d, MAX_DIR).ok()).ok_or_else(bad)?;
     let records = parse_records(&dir).ok_or_else(bad)?;
     let find = |id: u16| records.iter().find(|r| r.id == id);
     let code_page = find(PROJECTCODEPAGE).and_then(|r| u16_at(&r.data, 0)).unwrap_or(1252);
@@ -541,7 +566,14 @@ pub fn read(bin: &[u8]) -> Result<VbaProject, Error> {
         let offset = get(MODULEOFFSET).and_then(|r| u32_at(&r.data, 0)).unwrap_or(0) as usize;
         let procedural = recs.iter().any(|r| r.id == MODULETYPE_PROCEDURAL);
         let kind = kinds.iter().find(|(n, _)| *n == name.to_lowercase()).map(|k| k.1).unwrap_or(if procedural { ModuleKind::Standard } else { ModuleKind::Class });
-        let text = stream(&mut ole, &format!("/VBA/{stream_name}")).and_then(|d| decompress(d.get(offset..)?)).map(|d| normalize(&crate::ole::decode_cp(&d, code_page))).unwrap_or_default();
+        // A module that can't be read is empty, one past what is left of
+        // the budget makes the project unreadable.
+        let plain = match stream(&mut ole, &format!("/VBA/{stream_name}")).and_then(|d| d.get(offset..).map(|d| inflate(d, text_left))) {
+            Some(Err(Inflate::TooBig)) => return Err(bad()),
+            Some(Ok(d)) => d,
+            _ => Vec::new(),
+        };
+        let text = normalize(&crate::ole::decode_cp(&plain, code_page));
         text_left = text_left.checked_sub(text.len()).ok_or_else(bad)?;
         let (attributes, code) = split_header(&text);
         let module = VbaModule { name, kind, code, attributes, origin: Some(read.len()), form: None };
@@ -1962,6 +1994,16 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(decompress(&compress(&noise)).unwrap(), noise);
         assert_eq!(decompress(&compress(b"")).unwrap(), b"");
+    }
+
+    #[test]
+    fn decompression_is_bounded() {
+        // A few bytes a chunk become 4096: a megabyte of zeros packs small.
+        let packed = compress(&vec![0u8; 1 << 20]);
+        assert!(packed.len() < 1 << 14);
+        assert_eq!(inflate(&packed, 1 << 16), Err(Inflate::TooBig));
+        assert_eq!(inflate(&packed, 1 << 20).unwrap().len(), 1 << 20);
+        assert_eq!(inflate(b"\x02", 1 << 20), Err(Inflate::Invalid));
     }
 
     /// Encrypts like the PROJECT stream does (2.4.3.2), with a fixed seed.

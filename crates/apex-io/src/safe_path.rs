@@ -49,14 +49,13 @@ pub fn mark_untrusted(path: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
+        use std::os::unix::ffi::OsStrExt;
         let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = std::process::Command::new("/usr/bin/xattr")
-            .args(["-w", "com.apple.quarantine", &format!("0081;{secs:x};ApexDesk;")])
-            .arg(path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        let value = format!("0081;{secs:x};ApexDesk;");
+        if let Ok(p) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+            // SAFETY: both strings are NUL-terminated and the value's length is its own.
+            unsafe { libc::setxattr(p.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+        }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = path;
@@ -138,15 +137,12 @@ pub fn private_temp_root(prefix: &str) -> PathBuf {
     apex_fs::temp_dir().join(format!("{prefix}-{}-{token:016x}", apex_fs::process_id()))
 }
 
-/// This process's user id, without libc: the owner of /proc/self (or of
-/// the home folder where there is no /proc).
+/// This process's user id, the one that owns the files it makes (the owner
+/// of the home folder may be someone else, under sudo for one).
 #[cfg(unix)]
 pub(crate) fn current_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    apex_fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or_else(|_| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        apex_fs::metadata(home).map(|m| m.uid()).unwrap_or(u32::MAX)
-    })
+    // SAFETY: geteuid has no arguments and can't fail.
+    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]

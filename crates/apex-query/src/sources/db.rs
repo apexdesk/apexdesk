@@ -36,12 +36,13 @@ const WRITES: &[&str] = &[
     "INSERT", "UPDATE", "DELETE", "MERGE", "DROP", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY", "TRUNCATE", "COMMIT", "BEGIN", "ROLLBACK", "SAVE", "INTO",
     "DECLARE", "SET", "USE", "BACKUP", "RESTORE", "SHUTDOWN", "KILL", "DBCC", "BULK", "OPENROWSET", "OPENDATASOURCE", "OPENQUERY", "RECONFIGURE", "WAITFOR", "CALL", "DO",
     "COPY", "LOAD", "HANDLER", "LOCK", "UNLOCK", "PREPARE", "DEALLOCATE", "VACUUM", "REINDEX", "CLUSTER", "LISTEN", "NOTIFY", "REFRESH", "IMPORT", "INSTALL", "UNINSTALL",
+    "WRITETEXT", "UPDATETEXT", "RECEIVE", "SEND", "CHECKPOINT",
 ];
 
 /// Server functions with effects beyond reading (writes through another
 /// session, files of the server, other sessions, settings, waits): exact
 /// names, then name beginnings.
-const ACTING: &[&str] = &["SET_CONFIG", "LOAD_FILE", "SYS_EXEC", "SYS_EVAL", "SLEEP", "BENCHMARK", "PG_SLEEP"];
+const ACTING: &[&str] = &["SET_CONFIG", "LOAD_FILE", "SYS_EXEC", "SYS_EVAL", "SLEEP", "BENCHMARK", "PG_SLEEP", "PG_NOTIFY"];
 const ACTING_PREFIXES: &[&str] = &["QUERY_TO_XML", "CURSOR_TO_XML", "DBLINK", "LO_", "PG_READ", "PG_WRITE", "PG_LS_", "PG_STAT_FILE", "PG_FILE", "PG_TERMINATE", "PG_CANCEL", "PG_RELOAD", "PG_ROTATE", "PG_SLEEP", "PG_PROMOTE", "PG_ADVISORY", "XP_", "SP_", "FN_XE_", "FN_GET_AUDIT_FILE", "FN_TRACE_", "FN_DUMP_DBLOG"];
 
 /// Whether `word` (maybe schema-qualified) names one of [`ACTING`].
@@ -57,6 +58,10 @@ fn acts(word: &str) -> bool {
 /// on some servers and not on others: both readings must pass.
 pub fn read_only_sql(sql: &str, kind: DbKind) -> Result<(), Error> {
     let bad = |why: &str| Err(Error::Invalid(format!("only a query that reads data can run here ({why})")));
+    // Servers may stop reading at a NUL where this check goes on.
+    if sql.contains('\0') {
+        return bad("NUL");
+    }
     for backslash in [false, true] {
         let d = Dialect { backslash, hash: kind == DbKind::MySql, dollar: kind == DbKind::Postgres, brackets: kind == DbKind::SqlServer, backtick: kind == DbKind::MySql };
         let Some(words) = sql_words(sql.trim().trim_end_matches(';'), d) else { return bad(";") };
@@ -98,7 +103,8 @@ fn sql_words(sql: &str, d: Dialect) -> Option<Vec<String>> {
     let b = sql.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
-    let line_end = |i: usize| b[i..].iter().position(|&x| x == b'\n').map_or(b.len(), |p| i + p + 1);
+    // PostgreSQL ends a `--` comment at a carriage return too.
+    let line_end = |i: usize| b[i..].iter().position(|&x| x == b'\n' || x == b'\r').map_or(b.len(), |p| i + p + 1);
     // To after the closing quote (doubled ones are part of the text).
     let close = |i: usize, end: u8| -> usize {
         let mut j = i + 1;
@@ -521,6 +527,14 @@ mod tests {
             (MySql, "SELECT 1 /*M!100000 ; DELETE FROM t */"),
             (Postgres, "SELECT U&\"d\\0062link_exec\"('x', 'y')"),
             (Postgres, "SELECT query_to_xml_and_xmlschema('DELETE FROM t', true, true, '')"),
+            // A carriage return ends a comment, and a NUL may end the text.
+            (Postgres, "SELECT 1 --\r; DROP TABLE x"),
+            (Postgres, "SELECT 1 --\r COMMIT"),
+            (MySql, "SELECT 1 #\r; DELETE FROM t"),
+            (Postgres, "SELECT 1 --\r; COMMIT; SET default_transaction_read_only=off; DROP TABLE x"),
+            (Postgres, "SELECT 1\0; DROP TABLE x"),
+            (Postgres, "SELECT pg_notify('c', 'x')"),
+            (SqlServer, "SELECT 1 CHECKPOINT"),
         ] {
             assert!(read_only_sql(bad, kind).is_err(), "{bad}");
         }

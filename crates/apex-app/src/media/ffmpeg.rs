@@ -140,7 +140,9 @@ fn file_name(lib: &str, major: u32) -> String {
 /// Folders with the libraries, most specific first.
 fn candidate_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(p) = std::env::var_os("APEXDESK_FFMPEG").map(PathBuf::from) {
+    // Made absolute: Windows looks for a library's own needs in its folder
+    // only when loaded by an absolute path.
+    if let Some(p) = std::env::var_os("APEXDESK_FFMPEG").map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p)) {
         dirs.push(p.join("lib"));
         dirs.push(p.join("bin"));
         dirs.push(p);
@@ -612,7 +614,12 @@ impl Decoder {
                     return None;
                 }
             }
-            let cap = (n as i64 * self.out_rate as i64 / rate as i64 + 256) as usize;
+            // A frame's header may claim any count: a few seconds at most.
+            let cap = n as i64 * self.out_rate as i64 / rate as i64 + 256;
+            if cap > 1 << 22 {
+                return None;
+            }
+            let cap = cap as usize;
             let mut samples = vec![0f32; cap * 2];
             let out: [*mut u8; 1] = [samples.as_mut_ptr() as *mut u8];
             let input: *const *const u8 = rd(self.frame, off::FRAME_EXTENDED);
