@@ -2010,7 +2010,7 @@ mod tests {
         let n = 100_000;
         let regions = ["North", "South", "East", "West", "Center"].map(Value::text);
         let products: Vec<Value> = (0..40).map(|i| Value::text(format!("P{i}"))).collect();
-        let mut cols = vec![Vec::with_capacity(n); 4];
+        let mut cols: Vec<Vec<Value>> = (0..4).map(|_| Vec::with_capacity(n)).collect();
         for i in 0..n {
             cols[0].push(regions[i % 5].clone());
             cols[1].push(products[(i * 7) % 40].clone());

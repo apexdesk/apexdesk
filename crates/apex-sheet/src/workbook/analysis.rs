@@ -1044,6 +1044,8 @@ impl Workbook {
             None => {
                 let src = self.pivot_source(spec).ok()?;
                 let t = pivot::compute(spec, &src);
+                // Shared only within this thread's memo, never sent.
+                #[allow(clippy::arc_with_non_send_sync)]
                 let v = std::sync::Arc::new((src, t));
                 PIVOT_MEMO.with(|m| *m.borrow_mut() = Some((key, v.clone())));
                 v

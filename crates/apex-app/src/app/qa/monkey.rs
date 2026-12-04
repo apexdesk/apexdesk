@@ -315,7 +315,8 @@ fn minimize(qv: Qv, steps: Vec<Step>, f: &Failure, seed: u64) -> Vec<Step> {
         let chunk = cur.len().div_ceil(n);
         let mut cut = false;
         // Each piece alone, then everything but each piece.
-        for i in 0..n {
+        let pieces = n;
+        for i in 0..pieces {
             let (a, b) = (i * chunk, ((i + 1) * chunk).min(cur.len()));
             if a >= b {
                 continue;

@@ -112,6 +112,8 @@ impl Workbook {
             formats[k as usize] = data.tables[t].formats.get(c).cloned().flatten();
         }
         let measures = spec.values.iter().any(|v| v.col >= pivot::MEASURE_BASE).then(|| {
+            // The measures stay on the thread that builds the pivot.
+            #[allow(clippy::arc_with_non_send_sync)]
             let m: Arc<dyn pivot::MeasureEval> = Arc::new(PivotMeasures::new(data.clone(), &self.analysis.model.measures, ms.measures.clone(), cols.clone(), spec.lang));
             m
         });

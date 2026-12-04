@@ -639,7 +639,6 @@ impl App {
     }
 
     /// The dialog's time-stamp authority (if stamping), remembered with
-
     /// the level for next time.
     fn remember_stamp(&mut self, d: &SignDlg) -> Option<String> {
         let tsa = d.tsa_url.trim().to_string();

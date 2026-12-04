@@ -736,8 +736,11 @@ impl Table {
     pub fn expand(&self, mut r0: usize, mut c0: usize, mut r1: usize, mut c1: usize) -> (usize, usize, usize, usize) {
         loop {
             let before = (r0, c0, r1, c1);
-            for r in r0..=r1 {
-                for c in c0..=c1 {
+            // This pass walks the rectangle as it was; cells it grows into
+            // are walked by the next pass.
+            let (pr0, pc0, pr1, pc1) = before;
+            for r in pr0..=pr1 {
+                for c in pc0..=pc1 {
                     let (ar, ac) = self.anchor_of(r, c);
                     let (rs, cs) = self.span(ar, ac);
                     r0 = r0.min(ar);
@@ -1199,8 +1202,11 @@ impl TableMap {
     pub fn expand(&self, mut r0: usize, mut c0: usize, mut r1: usize, mut c1: usize) -> (usize, usize, usize, usize) {
         loop {
             let before = (r0, c0, r1, c1);
-            for r in r0..=r1 {
-                for c in c0..=c1 {
+            // This pass walks the rectangle as it was; cells it grows into
+            // are walked by the next pass.
+            let (pr0, pc0, pr1, pc1) = before;
+            for r in pr0..=pr1 {
+                for c in pc0..=pc1 {
                     let (ar, ac) = self.anchor_of(r, c);
                     let (rs, cs) = self.span_of(ar, ac);
                     r0 = r0.min(ar);

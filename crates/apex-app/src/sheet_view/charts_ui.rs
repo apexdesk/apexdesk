@@ -621,11 +621,11 @@ impl SheetView {
     }
 
     pub(super) fn chart_context_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text("Ctrl+X")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.cut")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+X"))).clicked() {
             self.copy_chart(ui.ctx(), true);
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text("Ctrl+C")).clicked() {
+        if ui.add(egui::Button::new(tr("edit.copy")).shortcut_text(crate::app::customize::shown_keys(ui.ctx(), "Ctrl+C"))).clicked() {
             self.copy_chart(ui.ctx(), false);
             ui.close();
         }
@@ -1088,7 +1088,6 @@ fn editor_ui(ctx: &egui::Context, ed: &mut Editor, wb: &apex_sheet::Workbook, sh
         },
         |ui| preview_ui(ui, &cell.borrow().chart, data),
     );
-    drop(cell);
     ed.tab = PAGES[page].0;
     res
 }
