@@ -187,6 +187,20 @@ fn copy_of_a_filtered_list_is_the_rows_it_shows() {
 }
 
 #[test]
+fn status_bar_counts_only_the_cells_shown() {
+    let mut w = filtered_list();
+    let r = Range::parse("A1:C6").unwrap();
+    // The header and the two "b" rows: 9 cells, numbers 2, 4, 4, 8.
+    let st = w.stats(0, &r);
+    assert_eq!((st.count, st.numbers, st.sum, st.min, st.max), (9, 4, 18.0, Some(2.0), Some(8.0)));
+    // A row and a column hidden by hand are left out too.
+    w.sheets[0].row_heights.insert(4, 0.0);
+    w.sheets[0].col_widths.insert(2, 0.0);
+    let st = w.stats(0, &r);
+    assert_eq!((st.count, st.numbers, st.sum), (4, 1, 2.0));
+}
+
+#[test]
 fn copy_keeps_rows_hidden_by_hand_and_unfiltered_blocks() {
     let mut w = wb();
     for row in 1..=4 {

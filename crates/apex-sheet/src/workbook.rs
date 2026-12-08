@@ -2443,11 +2443,15 @@ impl Workbook {
         }
     }
 
-    /// Sum/count/average of numeric cells in a selection (status bar).
+    /// Sum/count/average of numeric cells in a selection (status bar). As
+    /// in Excel, only the cells it shows: rows and columns hidden by a
+    /// filter or by hand are left out.
     pub fn stats(&self, sheet: usize, r: &Range) -> SelectionStats {
         let mut st = SelectionStats::default();
         let Some(r) = self.clamp_to_used(sheet, r) else { return st };
-        self.sheets[sheet].for_each_in(&r, |_, cell| match cell.value() {
+        let sh = &self.sheets[sheet];
+        sh.for_each_in(&r, |at, cell| match cell.value() {
+            _ if sh.row_heights.get(&at.row) == Some(&0.0) || sh.col_widths.get(&at.col) == Some(&0.0) => {}
             Value::Number(n) => {
                 st.count += 1;
                 st.numbers += 1;
