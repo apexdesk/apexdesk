@@ -65,6 +65,9 @@ fn busy(e: &rusqlite::Error) -> bool {
     matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
 }
 
+/// Columns of sources added after the first ones.
+const SOURCE_MORE: [&str; 6] = ["editors", "edition", "issue", "book_title", "doi", "accessed"];
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sections(id INTEGER PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL, pos INTEGER NOT NULL, deleted INTEGER);
@@ -74,7 +77,7 @@ CREATE TABLE IF NOT EXISTS links(src INTEGER NOT NULL, dst INTEGER NOT NULL, rel
 CREATE INDEX IF NOT EXISTS links_src ON links(src);
 CREATE TABLE IF NOT EXISTS canvas_items(page INTEGER NOT NULL, id INTEGER NOT NULL, pos INTEGER NOT NULL, kind TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, color INTEGER NOT NULL, ref INTEGER, text TEXT NOT NULL DEFAULT '', data BLOB);
 CREATE INDEX IF NOT EXISTS canvas_items_page ON canvas_items(page, pos);
-CREATE TABLE IF NOT EXISTS sources(page INTEGER PRIMARY KEY, kind TEXT NOT NULL, authors TEXT NOT NULL, title TEXT NOT NULL, year TEXT NOT NULL, city TEXT NOT NULL, publisher TEXT NOT NULL, journal TEXT NOT NULL, volume TEXT NOT NULL, pages TEXT NOT NULL, url TEXT NOT NULL, tag TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sources(page INTEGER PRIMARY KEY, kind TEXT NOT NULL, authors TEXT NOT NULL, title TEXT NOT NULL, year TEXT NOT NULL, city TEXT NOT NULL, publisher TEXT NOT NULL, journal TEXT NOT NULL, volume TEXT NOT NULL, pages TEXT NOT NULL, url TEXT NOT NULL, tag TEXT NOT NULL, editors TEXT NOT NULL DEFAULT '', edition TEXT NOT NULL DEFAULT '', issue TEXT NOT NULL DEFAULT '', book_title TEXT NOT NULL DEFAULT '', doi TEXT NOT NULL DEFAULT '', accessed TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS tasks(page INTEGER NOT NULL, para INTEGER NOT NULL, done INTEGER NOT NULL, text TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY, page INTEGER, name TEXT NOT NULL, added INTEGER NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS page_types(id INTEGER PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL, pos INTEGER NOT NULL, fields TEXT NOT NULL, template INTEGER);
@@ -159,6 +162,13 @@ fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
     let has = conn.prepare("SELECT 1 FROM pragma_table_info('pages') WHERE name = 'ptype'")?.exists([])?;
     if !has {
         conn.execute_batch("ALTER TABLE pages ADD COLUMN ptype INTEGER; ALTER TABLE pages ADD COLUMN fields TEXT NOT NULL DEFAULT ''")?;
+    }
+    // The fields sources gained (older versions leave them empty).
+    for col in SOURCE_MORE {
+        let has = conn.prepare("SELECT 1 FROM pragma_table_info('sources') WHERE name = ?1")?.exists([col])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE sources ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"))?;
+        }
     }
     Ok(())
 }
@@ -415,7 +425,7 @@ impl NoteStore {
         let mut q = self.conn.prepare("SELECT id, name, spec FROM queries ORDER BY pos, id").map_err(other)?;
         let rows = q.query_map([], |r| Ok(Query::from_key(r.get(0)?, &r.get::<_, String>(1)?, &r.get::<_, String>(2)?))).map_err(other)?;
         nb.queries = rows.collect::<Result<_, _>>().map_err(other)?;
-        let mut q = self.conn.prepare("SELECT page, kind, authors, title, year, city, publisher, journal, volume, pages, url, tag FROM sources").map_err(other)?;
+        let mut q = self.conn.prepare("SELECT page, kind, authors, title, year, city, publisher, journal, volume, pages, url, tag, editors, edition, issue, book_title, doi, accessed FROM sources").map_err(other)?;
         let rows = q
             .query_map([], |r| {
                 let s = Source {
@@ -430,6 +440,12 @@ impl NoteStore {
                     pages: r.get(9)?,
                     url: r.get(10)?,
                     tag: r.get(11)?,
+                    editors: r.get(12)?,
+                    edition: r.get(13)?,
+                    issue: r.get(14)?,
+                    book_title: r.get(15)?,
+                    doi: r.get(16)?,
+                    accessed: r.get(17)?,
                 };
                 Ok((r.get::<_, i64>(0)?, s))
             })
@@ -506,10 +522,10 @@ impl NoteStore {
                 up.execute(params![q.id, q.name, i as i64, q.key()]).map_err(other)?;
             }
             tx.execute("DELETE FROM sources", []).map_err(other)?;
-            let mut up = tx.prepare("INSERT INTO sources(page, kind, authors, title, year, city, publisher, journal, volume, pages, url, tag) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)").map_err(other)?;
+            let mut up = tx.prepare("INSERT INTO sources(page, kind, authors, title, year, city, publisher, journal, volume, pages, url, tag, editors, edition, issue, book_title, doi, accessed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)").map_err(other)?;
             for p in &nb.pages {
                 if let Some(s) = &p.source {
-                    up.execute(params![p.id, s.kind.key(), s.authors, s.title, s.year, s.city, s.publisher, s.journal, s.volume, s.pages, s.url, s.tag]).map_err(other)?;
+                    up.execute(params![p.id, s.kind.key(), s.authors, s.title, s.year, s.city, s.publisher, s.journal, s.volume, s.pages, s.url, s.tag, s.editors, s.edition, s.issue, s.book_title, s.doi, s.accessed]).map_err(other)?;
                 }
             }
         }
@@ -903,6 +919,36 @@ mod tests {
     }
 
     #[test]
+    fn a_notebook_from_before_the_new_source_fields_opens_and_keeps_them() {
+        let dir = apex_fs::temp_dir().join(format!("apexnote-sources-test-{}", apex_fs::process_id()));
+        apex_fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.apexnote");
+        let mut s = NoteStore::create(&path).unwrap();
+        let mut nb = Notebook::default();
+        let sec = nb.add_section("Ideas", 0);
+        let a = nb.add_page(sec, None, None, "Fuente", 5);
+        nb.page_mut(a).unwrap().source = Some(Source { kind: SourceKind::Book, authors: "Doe, Ann".into(), title: "Faros".into(), ..Default::default() });
+        s.save_structure(&nb).unwrap();
+        drop(s);
+        // As an older version made it: sources without the new columns.
+        let c = Connection::open(&path).unwrap();
+        for col in SOURCE_MORE {
+            c.execute_batch(&format!("ALTER TABLE sources DROP COLUMN {col}")).unwrap();
+        }
+        drop(c);
+        let mut s = NoteStore::open(&path).unwrap();
+        let mut nb = s.load().unwrap();
+        let src = nb.page(a).unwrap().source.clone().unwrap();
+        assert_eq!((src.title.as_str(), src.editors.as_str(), src.doi.as_str()), ("Faros", "", ""));
+        let more = Source { kind: SourceKind::Thesis, editors: "Ed, Eve".into(), edition: "2".into(), issue: "7".into(), book_title: "B".into(), doi: "10.1/x".into(), accessed: "2024-05-01".into(), ..src };
+        nb.page_mut(a).unwrap().source = Some(more.clone());
+        s.save_structure(&nb).unwrap();
+        drop(s);
+        assert_eq!(NoteStore::open(&path).unwrap().load().unwrap().page(a).unwrap().source, Some(more));
+        let _ = apex_fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_notebook_keeps_its_pages_and_is_held_while_open() {
         let dir = apex_fs::temp_dir().join(format!("apexnote-test-{}", apex_fs::process_id()));
         apex_fs::create_dir_all(&dir).unwrap();
@@ -952,7 +998,19 @@ mod tests {
         let sec = nb.sections[0].id;
         let board = nb.add_page(sec, None, None, "Lienzo", 1);
         nb.page_mut(board).unwrap().kind = PageKind::Canvas;
-        let src = Source { kind: SourceKind::Web, authors: "Doe, Ann".into(), title: "Faros".into(), url: "https://faros.example".into(), ..Default::default() };
+        let src = Source {
+            kind: SourceKind::Chapter,
+            authors: "Doe, Ann".into(),
+            title: "Faros".into(),
+            url: "https://faros.example".into(),
+            editors: "Ed, Eve".into(),
+            edition: "2".into(),
+            issue: "3".into(),
+            book_title: "Costas".into(),
+            doi: "10.1/f".into(),
+            accessed: "2024-05-01".into(),
+            ..Default::default()
+        };
         nb.page_mut(a).unwrap().source = Some(src.clone());
         let claim = Claim { kind: apex_doc::notebook::ClaimKind::Hypothesis, status: apex_doc::notebook::Status::Refuted };
         nb.page_mut(board).unwrap().claim = Some(claim);

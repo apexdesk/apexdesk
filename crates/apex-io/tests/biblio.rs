@@ -56,6 +56,51 @@ fn docx_biblio_round_trip() {
     }
 }
 
+/// One source of each kind with every field, each cited.
+fn every_kind() -> Document {
+    let all = |tag: &str, kind: SourceKind| Source {
+        tag: tag.into(),
+        kind,
+        authors: "Doe, John; Roe, Ann".into(),
+        editors: "Ed, Eve".into(),
+        title: format!("Title of {tag}"),
+        book_title: if kind.in_book() { "The Book".into() } else { String::new() },
+        year: "2020".into(),
+        edition: if kind == SourceKind::Book { "2".into() } else { String::new() },
+        city: "Madrid".into(),
+        publisher: "Pub".into(),
+        journal: match kind {
+            SourceKind::Article => "J. Stuff".into(),
+            SourceKind::Web => "Site".into(),
+            SourceKind::Thesis => "Master's thesis".into(),
+            _ => String::new(),
+        },
+        volume: if kind == SourceKind::Article { "4".into() } else { String::new() },
+        issue: if matches!(kind, SourceKind::Article | SourceKind::Report) { "2".into() } else { String::new() },
+        pages: "1-9".into(),
+        url: "https://x.test/a".into(),
+        doi: if kind == SourceKind::Web { String::new() } else { "10.1/abc".into() },
+        accessed: if kind == SourceKind::Web { "2024-05-01".into() } else { String::new() },
+    };
+    let mut d = Document::from_paragraphs(vec![Paragraph::new("Cited: "), Paragraph::new("")]);
+    d.biblio.sources = SourceKind::ALL.iter().enumerate().map(|(i, &k)| all(&format!("S{i}"), k)).collect();
+    for i in 0..SourceKind::ALL.len() {
+        d.insert_field(Selection::caret(Pos::new(0, 7)), Field::new(FieldKind::Citation(format!("S{i}"))));
+    }
+    d
+}
+
+#[test]
+fn every_kind_and_field_round_trips() {
+    let d = every_kind();
+    let docx = apex_io::docx::read(&apex_io::docx::write(&d)).unwrap();
+    assert_eq!(docx.biblio.sources, d.biblio.sources, "docx");
+    let odt = apex_io::odt::read(&apex_io::odt::write(&d)).unwrap();
+    let mut back = odt.biblio.sources.clone();
+    back.sort_by(|a, b| a.tag.cmp(&b.tag));
+    assert_eq!(back, d.biblio.sources, "odt");
+}
+
 #[test]
 fn docx_keeps_the_style_without_sources() {
     for st in CiteStyle::ALL {

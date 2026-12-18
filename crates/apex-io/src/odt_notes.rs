@@ -165,17 +165,63 @@ impl BodyReader<'_> {
     }
 }
 
-const BIB_TYPES: [(apex_doc::SourceKind, &str); 5] = [(apex_doc::SourceKind::Book, "book"), (apex_doc::SourceKind::Article, "article"), (apex_doc::SourceKind::Web, "www"), (apex_doc::SourceKind::Report, "techreport"), (apex_doc::SourceKind::Other, "misc")];
+/// ODF's types for ours, the first one written; the others read too.
+const BIB_TYPES: [(apex_doc::SourceKind, &str); 10] = [
+    (apex_doc::SourceKind::Book, "book"),
+    (apex_doc::SourceKind::Chapter, "incollection"),
+    (apex_doc::SourceKind::Chapter, "inbook"),
+    (apex_doc::SourceKind::Article, "article"),
+    (apex_doc::SourceKind::Conference, "inproceedings"),
+    (apex_doc::SourceKind::Conference, "conference"),
+    (apex_doc::SourceKind::Thesis, "phdthesis"),
+    (apex_doc::SourceKind::Thesis, "masterthesis"),
+    (apex_doc::SourceKind::Web, "www"),
+    (apex_doc::SourceKind::Report, "techreport"),
+];
 
 /// The attributes of a `text:bibliography-mark`: ODF keeps each source's
 /// data in its citations.
 fn biblio_attrs(s: &apex_doc::Source) -> String {
-    let ty = BIB_TYPES.iter().find(|t| t.0 == s.kind).map_or("misc", |t| t.1);
+    use apex_doc::SourceKind as K;
+    let master = s.kind == K::Thesis && s.journal.to_lowercase().contains("master");
+    let ty = if master { "masterthesis" } else { BIB_TYPES.iter().find(|t| t.0 == s.kind).map_or("misc", |t| t.1) };
     let mut out = format!(r#" text:identifier="{}" text:bibliography-type="{ty}""#, esc(&s.tag));
+    // Where ODF keeps what we keep in one field: the journal of an article
+    // (or a site), the type of a thesis; the university of a thesis, the
+    // institution of a report.
+    let journal = if s.kind == K::Thesis { "report-type" } else { "journal" };
+    let publisher = match s.kind {
+        K::Thesis => "school",
+        K::Report => "institution",
+        _ => "publisher",
+    };
     // Authors as "Last, First; …" (LibreOffice's own convention).
-    for (k, v) in [("author", &s.authors), ("title", &s.title), ("year", &s.year), ("address", &s.city), ("publisher", &s.publisher), ("journal", &s.journal), ("volume", &s.volume), ("pages", &s.pages), ("url", &s.url)] {
+    for (k, v) in [
+        ("author", &s.authors),
+        ("editor", &s.editors),
+        ("title", &s.title),
+        ("booktitle", &s.book_title),
+        ("year", &s.year),
+        ("edition", &s.edition),
+        ("address", &s.city),
+        (publisher, &s.publisher),
+        (journal, &s.journal),
+        ("volume", &s.volume),
+        ("number", &s.issue),
+        ("pages", &s.pages),
+        ("url", &s.url),
+    ] {
         if !v.is_empty() {
             let _ = write!(out, r#" text:{k}="{}""#, esc(v));
+        }
+    }
+    // ODF has no field for these: attributes of ours, so they read back.
+    if !s.doi.is_empty() || !s.accessed.is_empty() {
+        let _ = write!(out, r#" xmlns:apex="{}""#, crate::xlsx_model::NS);
+    }
+    for (k, v) in [("doi", &s.doi), ("accessed", &s.accessed)] {
+        if !v.is_empty() {
+            let _ = write!(out, r#" apex:{k}="{}""#, esc(v));
         }
     }
     out
@@ -190,7 +236,31 @@ pub(super) fn read_biblio_mark(t: &Tag) -> Option<apex_doc::Source> {
     }
     let ty = get("text:bibliography-type");
     let kind = BIB_TYPES.iter().find(|x| x.1 == ty).map_or(apex_doc::SourceKind::Other, |x| x.0);
-    Some(apex_doc::Source { tag, kind, authors: get("text:author"), title: get("text:title"), year: get("text:year"), city: get("text:address"), publisher: get("text:publisher"), journal: get("text:journal"), volume: get("text:volume"), pages: get("text:pages"), url: get("text:url") })
+    let first = |ks: &[&str]| ks.iter().map(|k| get(k)).find(|v| !v.is_empty()).unwrap_or_default();
+    let thesis = kind == apex_doc::SourceKind::Thesis;
+    let mut journal = if thesis { get("text:report-type") } else { get("text:journal") };
+    if thesis && journal.is_empty() {
+        journal = if ty == "masterthesis" { "Master's thesis".into() } else { "Doctoral dissertation".into() };
+    }
+    Some(apex_doc::Source {
+        tag,
+        kind,
+        authors: get("text:author"),
+        editors: get("text:editor"),
+        title: get("text:title"),
+        book_title: get("text:booktitle"),
+        year: get("text:year"),
+        edition: get("text:edition"),
+        city: get("text:address"),
+        publisher: first(&["text:publisher", "text:school", "text:institution", "text:organizations"]),
+        journal,
+        volume: get("text:volume"),
+        issue: get("text:number"),
+        pages: get("text:pages"),
+        url: get("text:url"),
+        doi: get("apex:doi"),
+        accessed: get("apex:accessed"),
+    })
 }
 
 /// A text field element as a field, with its shown text; `None` for other

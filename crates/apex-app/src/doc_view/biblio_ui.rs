@@ -7,7 +7,16 @@ use super::refs::RefDialog;
 use super::*;
 use crate::widgets::DialogResult;
 
-const KINDS: [(SourceKind, &str); 5] = [(SourceKind::Book, "cite.kind_book"), (SourceKind::Article, "cite.kind_article"), (SourceKind::Web, "cite.kind_web"), (SourceKind::Report, "cite.kind_report"), (SourceKind::Other, "cite.kind_other")];
+const KINDS: [(SourceKind, &str); 8] = [
+    (SourceKind::Book, "cite.kind_book"),
+    (SourceKind::Chapter, "cite.kind_chapter"),
+    (SourceKind::Article, "cite.kind_article"),
+    (SourceKind::Conference, "cite.kind_conference"),
+    (SourceKind::Report, "cite.kind_report"),
+    (SourceKind::Thesis, "cite.kind_thesis"),
+    (SourceKind::Web, "cite.kind_web"),
+    (SourceKind::Other, "cite.kind_other"),
+];
 
 fn kind_label(k: SourceKind) -> &'static str {
     KINDS.iter().find(|x| x.0 == k).map_or("", |x| tr(x.1))
@@ -37,7 +46,7 @@ fn style_name(st: CiteStyle) -> &'static str {
 }
 
 fn source_line(s: &Source) -> String {
-    let who = s.people().first().map_or_else(String::new, |p| p.0.clone());
+    let who = s.creators().0.first().map_or_else(String::new, |p| p.0.clone());
     let mut out = String::new();
     if !who.is_empty() {
         out.push_str(&who);
@@ -252,7 +261,7 @@ impl DocView {
                     DialogResult::None => return Some(RefDialog::Source(s)),
                     DialogResult::Cancel => self.focus = true,
                     DialogResult::Ok => {
-                        if s.src.title.trim().is_empty() && s.src.authors.trim().is_empty() {
+                        if s.src.title.trim().is_empty() && s.src.authors.trim().is_empty() && s.src.editors.trim().is_empty() {
                             s.error = Some("cite.need_title");
                             return Some(RefDialog::Source(s));
                         }
@@ -368,21 +377,50 @@ fn source_rows(ui: &mut egui::Ui, salt: &str, src: &mut Source) -> bool {
     row(ui, "cite.authors", &mut src.authors, tr("cite.authors_hint"));
     row(ui, "cite.title", &mut src.title, "");
     row(ui, "cite.year", &mut src.year, "");
+    let names = tr("cite.authors_hint");
     match src.kind {
         SourceKind::Article => {
             row(ui, "cite.journal", &mut src.journal, "");
             row(ui, "cite.volume", &mut src.volume, "");
+            row(ui, "cite.issue", &mut src.issue, "");
             row(ui, "cite.pages", &mut src.pages, "");
         }
         SourceKind::Web => {
             row(ui, "cite.site", &mut src.journal, "");
             row(ui, "cite.url", &mut src.url, "https://");
+            row(ui, "cite.accessed", &mut src.accessed, "2024-05-01");
+            return done;
         }
-        _ => {
+        SourceKind::Chapter | SourceKind::Conference => {
+            let book = if src.kind == SourceKind::Chapter { "cite.book_title" } else { "cite.proceedings" };
+            row(ui, book, &mut src.book_title, "");
+            row(ui, "cite.editors", &mut src.editors, names);
+            if src.kind == SourceKind::Chapter {
+                row(ui, "cite.edition", &mut src.edition, tr("cite.edition_hint"));
+            }
+            row(ui, "cite.pages", &mut src.pages, "");
+            row(ui, "cite.city", &mut src.city, "");
+            row(ui, "cite.publisher", &mut src.publisher, "");
+        }
+        SourceKind::Report => {
+            row(ui, "cite.report_no", &mut src.issue, "");
+            row(ui, "cite.city", &mut src.city, "");
+            row(ui, "cite.institution", &mut src.publisher, "");
+        }
+        SourceKind::Thesis => {
+            row(ui, "cite.thesis_type", &mut src.journal, tr("cite.thesis_hint"));
+            row(ui, "cite.university", &mut src.publisher, "");
+            row(ui, "cite.city", &mut src.city, "");
+        }
+        SourceKind::Book | SourceKind::Other => {
+            row(ui, "cite.editors", &mut src.editors, names);
+            row(ui, "cite.edition", &mut src.edition, tr("cite.edition_hint"));
             row(ui, "cite.city", &mut src.city, "");
             row(ui, "cite.publisher", &mut src.publisher, "");
         }
     }
+    row(ui, "cite.doi", &mut src.doi, "10.1000/xyz");
+    row(ui, "cite.url", &mut src.url, "https://");
     done
 }
 
@@ -393,7 +431,7 @@ pub fn source_fields(ui: &mut egui::Ui, id: &str, src: &mut Source) -> bool {
 
 /// A source as a bibliography entry, in plain text (APA).
 pub fn source_entry(src: &Source) -> String {
-    if src.title.trim().is_empty() && src.authors.trim().is_empty() {
+    if src.title.trim().is_empty() && src.authors.trim().is_empty() && src.editors.trim().is_empty() {
         return String::new();
     }
     src.entry(CiteStyle::Apa, 1).into_iter().map(|(t, _)| t).collect()
@@ -407,7 +445,7 @@ fn source_page(ui: &mut egui::Ui, s: &mut SourceDlg, style: CiteStyle) {
         widgets::form_row(ui, tr("cite.tag").trim_end_matches(':'), |ui| ui.add_enabled(s.editing.is_none(), egui::TextEdit::singleline(&mut src.tag).hint_text(tr("cite.tag_auto")).desired_width(f32::INFINITY)));
     });
     widgets::section(ui, tr("cite.preview").trim_end_matches(':'));
-    if s.src.title.trim().is_empty() && s.src.authors.trim().is_empty() {
+    if s.src.title.trim().is_empty() && s.src.authors.trim().is_empty() && s.src.editors.trim().is_empty() {
         ui.label("");
         if let Some(e) = s.error {
             ui.label(egui::RichText::new(tr(e)).color(ui.visuals().error_fg_color));
