@@ -36,10 +36,10 @@ fn check(back: &Document, orig: &Document, what: &str) {
     let t: Vec<String> = back.paragraphs[s..e].iter().map(|p| p.text.replace(OBJECT, "")).collect();
     let o: Vec<String> = orig.toc_blocks().first().map(|&(s, e)| orig.paragraphs[s..e].iter().map(|p| p.text.clone()).collect()).unwrap();
     assert_eq!(t, o, "{what}");
-    // The title is italic.
+    // The title is italic (Vancouver has no italics).
     let p = back.paragraphs[s..e].iter().find(|p| p.text.contains("Rust")).unwrap();
     let at = p.text.find("Rust").unwrap();
-    assert!(p.attrs_at(at + 1).italic, "{what}");
+    assert_eq!(p.attrs_at(at + 1).italic, back.biblio.style != CiteStyle::Vancouver, "{what}");
 }
 
 #[test]

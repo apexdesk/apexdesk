@@ -65,10 +65,16 @@ pub enum CiteStyle {
     /// Chicago notes and bibliography: citations go in footnotes, in the
     /// note form "John Doe, *Title* (City: Publisher, 2020)."
     ChicagoNotes,
+    /// Vancouver (NLM, ICMJE): numbered "(1)" in the order of first
+    /// citation; "Doe JP, Roe A. Title. City: Publisher; 2020."
+    Vancouver,
+    /// Harvard (Cite Them Right): "(Doe and Roe, 2020)"; "Doe, J.P. and
+    /// Roe, A. (2020) *Title*. City: Publisher."
+    Harvard,
 }
 
 impl CiteStyle {
-    pub const ALL: [CiteStyle; 5] = [CiteStyle::Apa, CiteStyle::Mla, CiteStyle::Ieee, CiteStyle::ChicagoAuthorDate, CiteStyle::ChicagoNotes];
+    pub const ALL: [CiteStyle; 7] = [CiteStyle::Apa, CiteStyle::Mla, CiteStyle::Ieee, CiteStyle::ChicagoAuthorDate, CiteStyle::ChicagoNotes, CiteStyle::Vancouver, CiteStyle::Harvard];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -77,7 +83,14 @@ impl CiteStyle {
             CiteStyle::Ieee => "IEEE",
             CiteStyle::ChicagoAuthorDate => "Chicago (author-date)",
             CiteStyle::ChicagoNotes => "Chicago (notes)",
+            CiteStyle::Vancouver => "Vancouver",
+            CiteStyle::Harvard => "Harvard",
         }
+    }
+
+    /// Sources are numbered in the order of first citation.
+    pub fn numbered(self) -> bool {
+        matches!(self, CiteStyle::Ieee | CiteStyle::Vancouver)
     }
 
     /// Citations go in footnotes.
@@ -141,7 +154,11 @@ impl Source {
     }
 
     fn year_or_nd(&self) -> String {
-        if self.year.trim().is_empty() { "n.d.".into() } else { self.year.trim().to_string() }
+        self.year_or("n.d.")
+    }
+
+    fn year_or(&self, none: &str) -> String {
+        if self.year.trim().is_empty() { none.into() } else { self.year.trim().to_string() }
     }
 
     /// The citation as shown in the text; `number` for numbered styles.
@@ -156,6 +173,18 @@ impl Source {
             CiteStyle::Ieee => format!("[{number}]"),
             CiteStyle::ChicagoAuthorDate => format!("({} {})", who("and"), self.year_or_nd()),
             CiteStyle::ChicagoNotes => self.note_form().into_iter().map(|p| p.0).collect(),
+            CiteStyle::Vancouver => format!("({number})"),
+            CiteStyle::Harvard => {
+                let p = self.people();
+                let who = match p.len() {
+                    0 => self.title.clone(),
+                    1 => p[0].0.clone(),
+                    2 => format!("{} and {}", p[0].0, p[1].0),
+                    3 => format!("{}, {} and {}", p[0].0, p[1].0, p[2].0),
+                    _ => format!("{} et al.", p[0].0),
+                };
+                format!("({who}, {})", self.year_or("no date"))
+            }
         }
     }
 
@@ -221,6 +250,11 @@ impl Source {
 
     /// The bibliography entry.
     pub fn entry(&self, style: CiteStyle, number: usize) -> Vec<Piece> {
+        match style {
+            CiteStyle::Vancouver => return self.vancouver_entry(number),
+            CiteStyle::Harvard => return self.harvard_entry(),
+            _ => {}
+        }
         let mut out: Vec<Piece> = Vec::new();
         let mut t = |s: &str, it: bool| {
             if !s.is_empty() {
@@ -394,7 +428,146 @@ impl Source {
                     }
                 }
             }
+            CiteStyle::Vancouver | CiteStyle::Harvard => unreachable!("written above"),
         }
+        out
+    }
+
+    /// Vancouver (Citing Medicine): "1. Doe JP, Roe A. Title. City:
+    /// Publisher; 2020." No italics; past six authors, "et al."
+    fn vancouver_entry(&self, number: usize) -> Vec<Piece> {
+        let initials = |f: &str| f.split(|c: char| c.is_whitespace() || c == '-' || c == '.').filter_map(|w| w.chars().next()).flat_map(char::to_uppercase).collect::<String>();
+        let people = self.people();
+        let mut names: Vec<String> = people.iter().take(6).map(|(l, f)| if f.is_empty() { l.clone() } else { format!("{l} {}", initials(f)) }).collect();
+        if people.len() > 6 {
+            names.push("et al".into());
+        }
+        let dot = |s: &str| if s.ends_with(['.', '?', '!']) { s.to_string() } else { format!("{s}.") };
+        let mut s = format!("{number}. ");
+        if !names.is_empty() {
+            s.push_str(&dot(&names.join(", ")));
+            s.push(' ');
+        }
+        let year = self.year.trim();
+        match self.kind {
+            SourceKind::Article => {
+                s.push_str(&dot(&self.title));
+                if !self.journal.is_empty() {
+                    s.push_str(&format!(" {}", dot(&self.journal)));
+                }
+                if !year.is_empty() {
+                    s.push_str(&format!(" {year}"));
+                }
+                if !self.volume.is_empty() {
+                    s.push_str(&format!(";{}", self.volume));
+                }
+                if !self.pages.is_empty() {
+                    s.push_str(&format!(":{}", self.pages));
+                }
+                s = dot(s.trim_end());
+            }
+            SourceKind::Web => {
+                s.push_str(&format!("{} [Internet].", self.title.trim_end_matches('.')));
+                let site = match (self.journal.trim(), year) {
+                    ("", "") => String::new(),
+                    (j, "") => format!(" {j}."),
+                    ("", y) => format!(" {y}."),
+                    (j, y) => format!(" {j}; {y}."),
+                };
+                s.push_str(&site);
+                if !self.url.is_empty() {
+                    s.push_str(&format!(" Available from: {}", self.url));
+                }
+            }
+            _ => {
+                s.push_str(&dot(&self.title));
+                let place = self.place();
+                match (place.as_str(), year) {
+                    ("", "") => {}
+                    (p, "") => s.push_str(&format!(" {p}.")),
+                    ("", y) => s.push_str(&format!(" {y}.")),
+                    (p, y) => s.push_str(&format!(" {p}; {y}.")),
+                }
+            }
+        }
+        vec![(s, false)]
+    }
+
+    /// Harvard (Cite Them Right): "Doe, J.P. and Roe, A. (2020) *Title*.
+    /// City: Publisher." Past three authors, "et al."
+    fn harvard_entry(&self) -> Vec<Piece> {
+        let mut out: Vec<Piece> = Vec::new();
+        let mut t = |s: &str, it: bool| {
+            if !s.is_empty() {
+                out.push((s.to_string(), it));
+            }
+        };
+        let initials = |f: &str| f.split(|c: char| c.is_whitespace() || c == '-' || c == '.').filter_map(|w| w.chars().next()).map(|c| format!("{}.", c.to_uppercase())).collect::<String>();
+        let people = self.people();
+        let name = |(l, f): &(String, String)| if f.is_empty() { l.clone() } else { format!("{l}, {}", initials(f)) };
+        let names = match people.len() {
+            0 => String::new(),
+            1 => name(&people[0]),
+            n @ 2..=3 => format!("{} and {}", people[..n - 1].iter().map(name).collect::<Vec<_>>().join(", "), name(&people[n - 1])),
+            _ => format!("{} et al.", name(&people[0])),
+        };
+        let year = format!("({})", self.year_or("no date"));
+        let dot = |s: &str| if s.ends_with(['.', '?', '!']) { s.to_string() } else { format!("{s}.") };
+        let title = self.title.trim_end_matches('.');
+        if names.is_empty() {
+            // The title takes the place of the authors.
+            t(title, self.kind != SourceKind::Article);
+            t(&format!(" {year}"), false);
+        } else {
+            t(&format!("{names} {year} "), false);
+        }
+        let pages = if self.pages.contains(['-', '–']) { format!("pp. {}", self.pages) } else { format!("p. {}", self.pages) };
+        match self.kind {
+            SourceKind::Article => {
+                if !names.is_empty() {
+                    t(&format!("‘{title}’"), false);
+                }
+                let mut rest: Vec<(String, bool)> = Vec::new();
+                if !self.journal.is_empty() {
+                    rest.push((self.journal.clone(), true));
+                }
+                if !self.volume.is_empty() {
+                    rest.push((self.volume.clone(), false));
+                }
+                if !self.pages.is_empty() {
+                    rest.push((pages, false));
+                }
+                for (s, it) in rest {
+                    t(", ", false);
+                    t(&s, it);
+                }
+                t(".", false);
+            }
+            SourceKind::Web => {
+                if !names.is_empty() {
+                    t(title, true);
+                }
+                t(". ", false);
+                if !self.url.is_empty() {
+                    t(&format!("Available at: {}.", self.url), false);
+                }
+            }
+            _ => {
+                if !names.is_empty() {
+                    t(title, true);
+                }
+                t(". ", false);
+                let place = self.place();
+                if !place.is_empty() {
+                    t(&dot(&place), false);
+                }
+            }
+        }
+        if let Some(last) = out.last_mut() {
+            let trimmed = last.0.trim_end().to_string();
+            last.0 = trimmed;
+        }
+        out.retain(|p| !p.0.is_empty());
         out
     }
 }
@@ -419,7 +592,7 @@ impl Document {
         let nums = self.cite_numbers();
         let b = &self.biblio;
         let mut v: Vec<(&Source, usize)> = b.sources.iter().map(|s| (s, nums.get(&s.tag.to_lowercase()).copied().unwrap_or(0))).collect();
-        if b.style == CiteStyle::Ieee {
+        if b.style.numbered() {
             v.retain(|x| x.1 > 0);
             v.sort_by_key(|x| x.1);
         } else {
@@ -470,5 +643,41 @@ mod tests {
         let a = Source { kind: SourceKind::Article, authors: "Smith, Al".into(), title: "On X".into(), year: "1999".into(), journal: "J. Stuff".into(), volume: "4".into(), pages: "1-9".into(), ..Default::default() };
         assert_eq!(text(&a.entry(CiteStyle::ChicagoAuthorDate, 1)), "Smith, Al. 1999. \u{201C}On X.\u{201D} *J. Stuff* 4: 1-9.");
         assert_eq!(text(&a.entry(CiteStyle::ChicagoNotes, 1)), "Smith, Al. \u{201C}On X.\u{201D} *J. Stuff* 4 (1999): 1-9.");
+    }
+
+    #[test]
+    fn vancouver() {
+        let b = book();
+        assert!(CiteStyle::Vancouver.numbered());
+        assert_eq!(b.citation(CiteStyle::Vancouver, 2), "(2)");
+        assert_eq!(text(&b.entry(CiteStyle::Vancouver, 1)), "1. Doe JP, Roe A. Rust Things. Madrid: Pub; 2020.");
+        let a = Source { kind: SourceKind::Article, authors: "Smith, Al; Jones, Jean-Luc".into(), title: "On X".into(), year: "1999".into(), journal: "J Stuff".into(), volume: "4".into(), pages: "1-9".into(), ..Default::default() };
+        assert_eq!(text(&a.entry(CiteStyle::Vancouver, 3)), "3. Smith A, Jones JL. On X. J Stuff. 1999;4:1-9.");
+        let w = Source { kind: SourceKind::Web, authors: "World Health Organization".into(), title: "Malaria".into(), year: "2024".into(), journal: "WHO".into(), url: "https://who.int/m".into(), ..Default::default() };
+        assert_eq!(text(&w.entry(CiteStyle::Vancouver, 1)), "1. World Health Organization. Malaria [Internet]. WHO; 2024. Available from: https://who.int/m");
+        let many = Source { authors: "A, a; B, b; C, c; D, d; E, e; F, f; G, g".into(), title: "T".into(), ..Default::default() };
+        assert_eq!(text(&many.entry(CiteStyle::Vancouver, 1)), "1. A A, B B, C C, D D, E E, F F, et al. T.");
+    }
+
+    #[test]
+    fn harvard() {
+        let b = book();
+        assert!(!CiteStyle::Harvard.numbered());
+        assert_eq!(b.citation(CiteStyle::Harvard, 1), "(Doe and Roe, 2020)");
+        assert_eq!(text(&b.entry(CiteStyle::Harvard, 1)), "Doe, J.P. and Roe, A. (2020) *Rust Things*. Madrid: Pub.");
+        let a = Source { kind: SourceKind::Article, authors: "Smith, Al".into(), title: "On X".into(), year: "1999".into(), journal: "J. Stuff".into(), volume: "4".into(), pages: "1-9".into(), ..Default::default() };
+        assert_eq!(text(&a.entry(CiteStyle::Harvard, 1)), "Smith, A. (1999) \u{2018}On X\u{2019}, *J. Stuff*, 4, pp. 1-9.");
+        let w = Source { kind: SourceKind::Web, authors: "Acme".into(), title: "Site".into(), url: "https://x.test".into(), ..Default::default() };
+        assert_eq!(w.citation(CiteStyle::Harvard, 1), "(Acme, no date)");
+        assert_eq!(text(&w.entry(CiteStyle::Harvard, 1)), "Acme (no date) *Site*. Available at: https://x.test.");
+        let four = Source { authors: "A, Ann; B, Bo; C, Cy; D, Di".into(), title: "T".into(), year: "2001".into(), ..Default::default() };
+        assert_eq!(four.citation(CiteStyle::Harvard, 1), "(A et al., 2001)");
+        assert_eq!(text(&four.entry(CiteStyle::Harvard, 1)), "A, A. et al. (2001) *T*.");
+        let three = Source { authors: "A, Ann; B, Bo; C, Cy".into(), title: "T".into(), year: "2001".into(), ..Default::default() };
+        assert_eq!(three.citation(CiteStyle::Harvard, 1), "(A, B and C, 2001)");
+        assert_eq!(text(&three.entry(CiteStyle::Harvard, 1)), "A, A., B, B. and C, C. (2001) *T*.");
+        let anon = Source { title: "Anonymous Book".into(), year: "1850".into(), city: "London".into(), publisher: "Pub".into(), ..Default::default() };
+        assert_eq!(anon.citation(CiteStyle::Harvard, 1), "(Anonymous Book, 1850)");
+        assert_eq!(text(&anon.entry(CiteStyle::Harvard, 1)), "*Anonymous Book* (1850). London: Pub.");
     }
 }

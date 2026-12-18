@@ -648,15 +648,16 @@ pub(super) fn styles(doc: &Document) -> String {
         let _ = write!(s, r#"<text:linenumbering-configuration text:number-lines="true" text:increment="{}" text:restart-on-page="{restart}" text:number-position="left" style:num-format="1"{offset}/>"#, l.count_by.max(1));
     }
     s.push_str(r#"<style:style style:name="Bibliography_20_1" style:display-name="Bibliography 1" style:family="paragraph" style:parent-style-name="Index" style:class="index"/>"#);
-    let numbered = doc.biblio.style == apex_doc::CiteStyle::Ieee;
+    let numbered = doc.biblio.style.numbered();
+    let brackets = doc.biblio.style == apex_doc::CiteStyle::Ieee;
     // The style by name too (ours): ODF only tells numbered or not.
     let _ = write!(
         s,
         r#"<text:bibliography-configuration xmlns:apex="{}" apex:cite-style="{}" text:numbered-entries="{numbered}" text:prefix="{}" text:suffix="{}"/>"#,
         crate::xlsx_model::NS,
         doc.biblio.style.name(),
-        if numbered { "[" } else { "(" },
-        if numbered { "]" } else { ")" }
+        if brackets { "[" } else { "(" },
+        if brackets { "]" } else { ")" }
     );
     for n in 1..=3u8 {
         let indent = (n - 1) as f32 * apex_doc::TOC_INDENT_PT;

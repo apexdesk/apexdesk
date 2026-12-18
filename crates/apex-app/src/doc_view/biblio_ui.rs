@@ -129,6 +129,61 @@ impl DocView {
         self.biblio_changed(mark, old);
     }
 
+    /// Asks for a reference file (BibTeX, RIS, CSL JSON) to import.
+    fn pick_reference_file() {
+        crate::file_dialog::FileDialog::new()
+            .set_title(tr("cite.import_title"))
+            .add_filter(tr("cite.import_files"), &["bib", "ris", "json", "txt"])
+            .pick_file(crate::file_dialog::in_view(|v: &mut DocView, path: std::path::PathBuf| v.import_sources(&path)));
+    }
+
+    /// Adds the references of a BibTeX, RIS or CSL JSON file to the
+    /// document's sources, as one undo step, and says how many.
+    pub(crate) fn import_sources(&mut self, path: &std::path::Path) {
+        let data = match apex_fs::read(path) {
+            Ok(d) => d,
+            Err(e) => {
+                self.notices.push(crate::app::Notice::error(e.to_string()));
+                return;
+            }
+        };
+        let found = apex_io::biblio_in::read(&data);
+        if found.is_empty() {
+            let file = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            self.notices.push(crate::app::Notice::error(crate::i18n::trf("cite.import_none", &[("file", &file)])));
+            return;
+        }
+        let (added, same) = self.add_sources(found);
+        let text = if same == 0 { crate::i18n::trf("cite.imported", &[("n", &added)]) } else { crate::i18n::trf("cite.imported_dupes", &[("n", &added), ("m", &same)]) };
+        self.notices.push(crate::app::Notice::info(text));
+    }
+
+    /// Adds sources the document doesn't have yet (the same but for the
+    /// tag counts as had), their tags made unique: (added, already had).
+    pub(crate) fn add_sources(&mut self, list: Vec<Source>) -> (usize, usize) {
+        let mark = self.doc.undo_mark();
+        let old = self.doc.biblio.clone();
+        let bare = |x: &Source| Source { tag: String::new(), ..x.clone() };
+        let (mut added, mut same) = (0, 0);
+        for mut s in list {
+            let b = &mut self.doc.biblio;
+            if b.sources.iter().any(|x| bare(x) == bare(&s)) {
+                same += 1;
+                continue;
+            }
+            s.tag = s.tag.trim().to_string();
+            if s.tag.is_empty() || b.source(&s.tag).is_some() {
+                s.tag = b.new_tag(&s);
+            }
+            b.sources.push(s);
+            added += 1;
+        }
+        if added > 0 {
+            self.biblio_changed(mark, old);
+        }
+        (added, same)
+    }
+
     fn insert_citation(&mut self, tag: &str) {
         let field = Field::new(FieldKind::Citation(tag.to_string()));
         if self.doc.biblio.style.in_notes() {
@@ -268,6 +323,9 @@ impl DocView {
                         if ui.add_enabled(picked.is_some_and(|i| !cited[i]), egui::Button::new(tr("cite.delete"))).on_disabled_hover_text(tr("cite.delete_cited")).clicked() {
                             delete = picked;
                         }
+                        if ui.button(format!("{}…", tr("cite.import"))).on_hover_text(tr("cite.import_files")).clicked() {
+                            Self::pick_reference_file();
+                        }
                     });
                 });
                 if let Some(i) = delete {
@@ -371,6 +429,22 @@ fn source_page(ui: &mut egui::Ui, s: &mut SourceDlg, style: CiteStyle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_sources_skip_the_ones_had_and_undo_at_once() {
+        let mut v = DocView::new(Document::from_plain_text("Text\n"));
+        v.doc.biblio.sources.push(Source { tag: "Doe20".into(), authors: "Doe, John".into(), title: "A Book".into(), year: "2020".into(), ..Default::default() });
+        let bib = b"@book{Doe20, author={Doe, John}, title={Another}, year={2020}}\n@book{x, author={Doe, John}, title={A Book}, year={2020}}\n@book{, title={No key}}";
+        let path = std::env::temp_dir().join(format!("apex-import-{}.bib", std::process::id()));
+        std::fs::write(&path, bib).unwrap();
+        v.import_sources(&path);
+        let _ = std::fs::remove_file(&path);
+        let tags: Vec<&str> = v.doc.biblio.sources.iter().map(|s| s.tag.as_str()).collect();
+        assert_eq!(tags, ["Doe20", "Doe20a", "Src"]);
+        assert!(v.notices.last().is_some());
+        v.undo();
+        assert_eq!(v.doc.biblio.sources.len(), 1);
+    }
 
     #[test]
     fn citation_style_undoes_with_its_bibliography() {

@@ -24,6 +24,8 @@ apex-db.workspace = true
 apex-pdf.workspace = true
 miniz_oxide = "0.9"
 memchr = "2"
+# CSL JSON reference libraries (Zotero, Mendeley) read into sources.
+serde_json = "1"
 # Password-protected Office files (MS-OFFCRYPTO) in OLE compound files.
 aes = "0.8"
 sha1 = "0.10"

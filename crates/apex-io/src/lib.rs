@@ -7,6 +7,7 @@ pub(crate) const MAX_CF_RANGES: usize = 1 << 16;
 
 #[cfg(feature = "empresa")]
 pub mod bank;
+pub mod biblio_in;
 pub mod chart_object;
 pub mod crtx;
 pub mod csv;

@@ -60,7 +60,11 @@ fn parse(xml: &str, b: &mut Bibliography) {
                     "Sources" => {
                         let s = t.attr("StyleName").map(|v| v.to_uppercase()).unwrap_or_default();
                         let sel = t.attr("SelectedStyle").map(|v| v.to_uppercase()).unwrap_or_default();
-                        b.style = if s.contains("IEEE") || sel.contains("IEEE") {
+                        b.style = if s.contains("VANCOUVER") {
+                            CiteStyle::Vancouver
+                        } else if s.contains("HARVARD") || sel.contains("HARVARD") {
+                            CiteStyle::Harvard
+                        } else if s.contains("IEEE") || sel.contains("IEEE") {
                             CiteStyle::Ieee
                         } else if (s.contains("CHICAGO") || sel.contains("CHICAGO")) && s.contains("NOTE") {
                             CiteStyle::ChicagoNotes
@@ -172,6 +176,9 @@ pub(crate) fn write(z: &mut ZipWriter, b: &Bibliography) -> bool {
         // Word's Chicago style; the variant is kept in the style name.
         CiteStyle::ChicagoAuthorDate => ("Chicago", "\\ChicagoSixteenthEditionOfficeOnline.xsl"),
         CiteStyle::ChicagoNotes => ("Chicago Notes", "\\ChicagoSixteenthEditionOfficeOnline.xsl"),
+        CiteStyle::Harvard => ("Harvard - Anglia", "\\HarvardAnglia2008OfficeOnline.xsl"),
+        // Word has no Vancouver: its numbered style, ours kept in the name.
+        CiteStyle::Vancouver => ("Vancouver", "\\IEEE2006OfficeOnline.xsl"),
     };
     let mut x = format!(r#"{HEADER}<b:Sources SelectedStyle="{xsl}" StyleName="{name}" xmlns:b="{NS}" xmlns="{NS}">"#);
     for s in &b.sources {
