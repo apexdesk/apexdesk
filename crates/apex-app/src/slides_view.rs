@@ -611,7 +611,7 @@ impl SlidesView {
                 egui::Event::Paste(s) => {
                     if Self::clip_is_ours(&s) {
                         self.paste_objects();
-                    } else if !s.trim().is_empty() && !self.read_only {
+                    } else if !s.trim().is_empty() && !self.read_only && !self.paste_cells(&s) {
                         let f = self.centered(360.0, 40.0);
                         if self.insert_text_box(f).is_some() {
                             self.paste_text(&s);

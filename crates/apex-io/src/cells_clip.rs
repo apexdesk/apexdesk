@@ -289,6 +289,70 @@ pub fn read_html(html: &str) -> Option<HtmlCells> {
     })
 }
 
+/// Cells read from a table (`read_html`) as a table for a slide, as
+/// PowerPoint pastes Excel's: the text as the sheet showed it, with its
+/// bold, italic, underline, strikethrough, color, size and alignment
+/// (numbers to the right, as the sheet had them), the columns as wide as
+/// there and the slide's table style. `None` when it is empty or bigger
+/// than a table keeps.
+pub fn slide_table(t: &HtmlCells) -> Option<apex_slides::Table> {
+    use apex_sheet::HAlign;
+    let (rows, cols) = (t.rows as usize, t.cols as usize);
+    if rows == 0 || cols == 0 || cols > apex_slides::table::MAX_COLS || rows * cols > apex_slides::table::MAX_CELLS {
+        return None;
+    }
+    let mut tb = apex_slides::Table::new(rows, cols, 0.0);
+    // The sheet's default column (64 px) where none was given; pixels as points.
+    tb.cols = vec![48.0; cols];
+    for &(c, w) in &t.col_widths {
+        if let Some(x) = tb.cols.get_mut(c as usize) {
+            *x = (w * 0.75).max(12.0);
+        }
+    }
+    let mut sizes = vec![0.0f32; rows];
+    for (r, c, num, text, st) in &t.cells {
+        let (r, c) = (*r as usize, *c as usize);
+        let Some(cell) = tb.rows.get_mut(r).and_then(|row| row.cells.get_mut(c)) else { continue };
+        cell.text = apex_slides::TextBody::plain(text);
+        let size = (st.font_size > 0).then(|| (st.font_size / 5).max(2));
+        for p in &mut cell.text.paras {
+            for run in &mut p.runs {
+                let a = &mut run.attrs;
+                (a.bold, a.italic, a.underline, a.strike) = (st.bold, st.italic, st.underline, st.strike);
+                a.color = st.color;
+                a.size = size;
+            }
+        }
+        let numeric = num.is_some() || looks_numeric(text);
+        let align = match st.halign {
+            HAlign::Left => None,
+            HAlign::Center => Some(apex_doc::Align::Center),
+            HAlign::Right => Some(apex_doc::Align::Right),
+            HAlign::Justify => Some(apex_doc::Align::Justify),
+            HAlign::General if numeric => Some(apex_doc::Align::Right),
+            HAlign::General => None,
+        };
+        if let Some(al) = align {
+            for i in 0..cell.text.paras.len() {
+                cell.text.edit_props(i, |p| p.align = Some(al));
+            }
+        }
+        let lines = cell.text.paras.len().max(1) as f32;
+        sizes[r] = sizes[r].max(size.map_or(18.0, |s| s as f32 / 2.0) * 1.2 * lines);
+    }
+    for (row, s) in tb.rows.iter_mut().zip(sizes) {
+        // The text's lines and the cell's margins (0.05" above and below).
+        row.height = if s > 0.0 { s + 7.2 } else { 18.0 * 1.2 + 7.2 };
+    }
+    Some(tb)
+}
+
+/// Text a sheet shows for a number: "1,234.5", "-12%", "€ 3,50", "(7)".
+fn looks_numeric(text: &str) -> bool {
+    let t: String = text.chars().filter(|c| !c.is_whitespace() && !"$€£¥%()+-".contains(*c)).collect();
+    t.starts_with(|c: char| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+}
+
 struct CellB {
     row: u32,
     col: u32,
@@ -788,6 +852,28 @@ fn find_ci(s: &str, close: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_table_for_a_slide_keeps_text_looks_and_widths() {
+        let html = r#"<table><col width="128"><col width="64"><tr><td style="font-weight:bold;font-size:14pt;color:#FF0000">Name</td><td style="text-align:center">Qty</td></tr><tr><td><i>Pens</i></td><td>1,234</td></tr><tr><td>Two\nlines</td><td></td></tr></table>"#;
+        let t = super::read_html(html).unwrap();
+        let tb = super::slide_table(&t).unwrap();
+        assert_eq!((tb.rows.len(), tb.cols.len()), (3, 2));
+        assert_eq!(tb.cols, [96.0, 48.0]);
+        let cell = |r: usize, c: usize| &tb.rows[r].cells[c];
+        assert_eq!(cell(0, 0).text.text(), "Name");
+        let a = &cell(0, 0).text.paras[0].runs[0].attrs;
+        assert!(a.bold && !a.italic);
+        assert_eq!((a.size, a.color), (Some(28), Some(0xFF0000)));
+        assert_eq!(cell(0, 1).text.para_props(0).unwrap().align, Some(apex_doc::Align::Center));
+        assert!(cell(1, 0).text.paras[0].runs[0].attrs.italic);
+        // A number goes to the right, as the sheet showed it.
+        assert_eq!(cell(1, 1).text.text(), "1,234");
+        assert_eq!(cell(1, 1).text.para_props(0).unwrap().align, Some(apex_doc::Align::Right));
+        assert!(cell(1, 0).text.para_props(0).is_none());
+        assert!(tb.style.is_some());
+        assert!(super::slide_table(&super::HtmlCells::default()).is_none());
+    }
+
     use super::*;
 
     fn cell<'a>(h: &'a HtmlCells, r: u32, c: u32) -> &'a (u32, u32, Option<f64>, String, CellStyle) {

@@ -2828,7 +2828,7 @@ fn unique_name(wb: &Workbook, base: &str) -> String {
 }
 
 /// Parses tab-separated text (with Excel-style quoting) into rows of cells.
-fn parse_tsv(text: &str) -> Vec<Vec<String>> {
+pub(crate) fn parse_tsv(text: &str) -> Vec<Vec<String>> {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let text = text.strip_suffix('\r').unwrap_or(text);
     let mut rows = Vec::new();

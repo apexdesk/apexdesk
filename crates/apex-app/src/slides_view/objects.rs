@@ -446,6 +446,32 @@ impl SlidesView {
         self.insert_object("slides.undo.insert_picture", o).is_some()
     }
 
+    /// Pastes cells copied in a spreadsheet (ours, Excel, LibreOffice,
+    /// Google Sheets, a web page's table) as a table, as PowerPoint does.
+    /// False when the clipboard holds no table that goes with `text`.
+    pub fn paste_cells(&mut self, text: &str) -> bool {
+        use crate::sysclip;
+        let html = sysclip::read(&[sysclip::HTML]).map(|(_, b)| sysclip::text_of(&b));
+        let Some(t) = table_for(text, html.as_deref()) else { return false };
+        self.paste_table(t).is_some()
+    }
+
+    /// Adds table `t` in the middle of the slide (its columns narrowed to
+    /// fit), selected, as one undo step.
+    pub fn paste_table(&mut self, mut t: apex_slides::Table) -> Option<u32> {
+        let max = self.pres.width * 0.9;
+        let w = t.width();
+        if w > max {
+            for c in &mut t.cols {
+                *c *= max / w;
+            }
+        }
+        let h: f32 = t.rows.iter().map(|r| r.height).sum();
+        let mut o = Object::new(0, "Table", ObjKind::Table(Box::new(t)));
+        o.sp.frame = Some(self.centered(w.min(max), h));
+        self.insert_object("slides.undo.paste", o)
+    }
+
     pub fn insert_table(&mut self, rows: usize, cols: usize) -> Option<u32> {
         let w = self.pres.width * 0.8;
         let t = apex_slides::Table::new(rows, cols, w);
@@ -516,6 +542,29 @@ impl SlidesView {
     }
 }
 
+/// The table on the clipboard that goes with its `text`: the HTML table
+/// spreadsheets put there (when it holds all the text's lines), else the
+/// tab-separated text of cells copied in a sheet of ours.
+fn table_for(text: &str, html: Option<&str>) -> Option<apex_slides::Table> {
+    // Whatever another program put there: a reader's slip is no paste.
+    fn guard<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
+    }
+    let rows = crate::sheet_view::parse_tsv(text);
+    if let Some(h) = html.and_then(|h| guard(|| apex_io::cells_clip::read_html(h))) {
+        let lines = rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).count();
+        if lines <= h.rows as usize && (h.rows > 1 || h.cols > 1) {
+            return guard(|| apex_io::cells_clip::slide_table(&h));
+        }
+    }
+    if !matches!(crate::clip_history::find(text).map(|e| e.rich), Some(crate::clip_history::Rich::Cells(_))) {
+        return None;
+    }
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let cells = rows.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().map(move |(c, s)| (r as u32, c as u32, None, s.clone(), apex_sheet::CellStyle::default()))).collect();
+    apex_io::cells_clip::slide_table(&apex_io::cells_clip::HtmlCells { rows: rows.len() as u32, cols: cols as u32, cells, col_widths: Vec::new() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,6 +618,29 @@ mod tests {
         let mut sel = v.selection();
         sel.sort();
         assert_eq!(sel, vec![a, b]);
+    }
+
+    #[test]
+    fn cells_from_a_spreadsheet_paste_as_a_table() {
+        let html = "<table><tr><td><b>Item</b></td><td>Qty</td></tr><tr><td>Pens</td><td>3</td></tr></table>";
+        let t = super::table_for("Item\tQty\nPens\t3\n", Some(html)).unwrap();
+        assert_eq!((t.rows.len(), t.cols.len()), (2, 2));
+        assert_eq!(t.rows[1].cells[0].text.text(), "Pens");
+        // An HTML table that doesn't hold the text is someone else's.
+        assert!(super::table_for("a\nb\nc\n", Some(html)).is_none());
+        // Plain text with tabs from elsewhere stays text.
+        assert!(super::table_for("a\tb\nc\td", None).is_none());
+        // Cells copied in a sheet of ours with no HTML: from their text.
+        crate::clip_history::push(crate::clip_history::Entry { text: "a\tb\nc\td".into(), rich: crate::clip_history::Rich::Cells(std::sync::Arc::new(apex_sheet::Clip::default())) });
+        let t = super::table_for("a\tb\nc\td", None).unwrap();
+        assert_eq!(t.rows[1].cells[1].text.text(), "d");
+        let mut v = view();
+        let n = v.pres.deck.slides[v.cur].objects.len();
+        let id = v.paste_table(t).unwrap();
+        assert_eq!(v.pres.deck.slides[v.cur].objects.len(), n + 1);
+        assert_eq!(v.sel, [id]);
+        v.undo();
+        assert_eq!(v.pres.deck.slides[v.cur].objects.len(), n);
     }
 
     #[test]
