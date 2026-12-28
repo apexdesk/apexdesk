@@ -124,6 +124,10 @@ pub fn show(ctx: &egui::Context) {
     };
     let screen = ctx.content_rect();
     let shown = b.dir.clone();
+    // Escape, and Android's Back, cancel as in the system's dialogs.
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        answer = Some(None);
+    }
     egui::Modal::new(egui::Id::new("android-files")).show(ctx, |ui| {
         ui.set_width((screen.width() * 0.8).min(900.0));
         ui.heading(&title);

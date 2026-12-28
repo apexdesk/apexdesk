@@ -5,7 +5,7 @@
 //! fingers spread over the object scale it (crates/apex-app/src/android.rs).
 //! With a mouse nothing changes.
 
-use eframe::egui::{Painter, Pos2, Rect};
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, vec2};
 
 /// How far from a handle a press still takes it, given the mouse's.
 pub const fn reach(mouse: f32) -> f32 {
@@ -15,6 +15,50 @@ pub const fn reach(mouse: f32) -> f32 {
 /// The drawn size of a handle, given the mouse's.
 pub const fn size(mouse: f32) -> f32 {
     if cfg!(target_os = "android") { mouse * 1.8 } else { mouse }
+}
+
+/// The screen is a touch one, most likely without a keyboard: what the
+/// keys do needs a button too.
+pub fn screen() -> bool {
+    cfg!(target_os = "android") || crate::app::phone_device()
+}
+
+/// Android's Back (the button or the swipe from an edge) does what Escape
+/// does: it closes the menu or the dialog, or ends the show.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub fn back_is_escape(raw: &mut egui::RawInput) {
+    for e in &mut raw.events {
+        if let egui::Event::Key { key, physical_key, .. } = e
+            && *key == egui::Key::BrowserBack
+        {
+            *key = egui::Key::Escape;
+            *physical_key = None;
+        }
+    }
+}
+
+/// On a touch screen, the button that ends a full screen show (a tap turns
+/// the page there), at its top right corner, named `name`; true once
+/// tapped. With a keyboard there is Escape and nothing over the slides.
+pub fn end_show_button(ctx: &egui::Context, name: &str) -> bool {
+    if !screen() {
+        return false;
+    }
+    let corner = ctx.content_rect().right_top();
+    let area = egui::Area::new(egui::Id::new("end_show")).order(egui::Order::Foreground).fixed_pos(corner + vec2(-56.0, 8.0));
+    area.show(ctx, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), egui::Sense::click());
+        crate::widgets::name(&resp, egui::WidgetType::Button, name, None);
+        // Seen on a white page and on the black around it.
+        let p = ui.painter();
+        p.circle(rect.center(), 18.0, Color32::from_black_alpha(140), egui::Stroke::new(1.0, Color32::from_white_alpha(160)));
+        let (c, d) = (rect.center(), 6.0);
+        let line = egui::Stroke::new(2.0, Color32::WHITE);
+        p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], line);
+        p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], line);
+        resp.clicked()
+    })
+    .inner
 }
 
 /// A place a finger takes at once: `zone`, and the handle that scales the

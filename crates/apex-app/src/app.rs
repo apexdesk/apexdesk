@@ -72,6 +72,7 @@ mod toolstrip_bar;
 mod phone;
 #[cfg(target_os = "android")]
 pub(crate) use phone::phone_width;
+pub(crate) use phone::phone_device;
 mod signatures_ui;
 mod tab_ops;
 mod vba_code;
@@ -2369,6 +2370,7 @@ impl eframe::App for App {
         {
             crate::android::visible(raw, ctx.pixels_per_point());
             crate::android::touch(ctx, raw);
+            crate::touch::back_is_escape(raw);
         }
         // A file dialog is open: the window paints but, like under a modal
         // dialog, takes no clicks or keys until it's answered. Android's

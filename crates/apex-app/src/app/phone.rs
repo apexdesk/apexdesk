@@ -85,6 +85,10 @@ impl App {
     /// tabs and the toolstrip).
     pub(super) fn phone_top(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
         let ctx = ui.ctx().clone();
+        // Android's Back (or Escape) closes the menu.
+        if self.phone.drawer && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.phone.drawer = false;
+        }
         let bg = theme::workspace_bg(ui.visuals());
         egui::Panel::top("phone_bar").frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(4, 2))).show(ui, |ui| {
             ui.horizontal(|ui| {

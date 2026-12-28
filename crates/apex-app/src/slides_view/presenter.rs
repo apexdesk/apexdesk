@@ -159,6 +159,9 @@ impl SlidesView {
             egui::CentralPanel::default_margins().frame(egui::Frame::new().fill(Color32::from_gray(24)).inner_margin(12)).show(ui, |ui| presenter_ui(ui, deck, &mut s, now));
         } else {
             egui::CentralPanel::default_margins().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| screen(ui, &mut s));
+            if crate::touch::end_show_button(&ctx, tr("slides.end_show")) {
+                s.done = true;
+            }
         }
         if s.done { self.end_show(&ctx, &s) } else { self.show = Some(s) }
     }

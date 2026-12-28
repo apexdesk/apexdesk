@@ -1,9 +1,11 @@
 //! Presentation mode: one page at a time on the whole screen, turned
-//! with the keys, the wheel or a click, until Esc.
+//! with the keys, the wheel or a click, until Esc (on a touch screen, its
+//! button or Android's Back).
 
 use eframe::egui::{self, Color32, Key, Modifiers, Rect, Sense, vec2};
 
 use super::{PdfView, engine};
+use crate::i18n::tr;
 
 pub struct Show {
     pub page: usize,
@@ -60,7 +62,7 @@ impl PdfView {
         if let Some(s) = &mut self.show {
             s.page = next;
         }
-        if esc {
+        if crate::touch::end_show_button(ui.ctx(), tr("slides.end_show")) || esc {
             self.end_show(ui.ctx());
             return;
         }

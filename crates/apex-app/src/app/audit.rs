@@ -2361,3 +2361,53 @@ fn names_in_other_scripts_get_their_font() {
         assert!(crate::fonts::noted("한국어"), "the languages in Options");
     });
 }
+
+
+/// On a phone a PDF's presentation and a slide show have a button that ends
+/// them, and Android's Back, which comes as Escape, ends them and closes the
+/// menu. With a mouse and a keyboard no button covers the page.
+#[test]
+fn shows_end_without_a_keyboard() {
+    isolated("shows_end_without_a_keyboard", || {
+        let key = |key, pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE };
+        let mut raw = egui::RawInput { events: vec![key(egui::Key::BrowserBack, true), key(egui::Key::A, true)], ..Default::default() };
+        crate::touch::back_is_escape(&mut raw);
+        assert!(matches!(raw.events[..], [Event::Key { key: egui::Key::Escape, pressed: true, .. }, Event::Key { key: egui::Key::A, .. }]));
+
+        let end = tr("slides.end_show");
+        let showing = |rig: &Rig| match &rig.app.tabs[0].view {
+            View::Pdf(v) => v.showing(),
+            View::Slides(v) => v.showing(),
+            _ => false,
+        };
+        let start = |rig: &mut Rig| {
+            let ctx = rig.ctx.clone();
+            match &mut rig.app.tabs[0].view {
+                View::Pdf(v) => v.start_show(&ctx, 0),
+                View::Slides(v) => v.start_show(&ctx, 0, false, false),
+                _ => {}
+            }
+            rig.settle();
+            assert!(showing(rig));
+        };
+        for state in [State::Pdf, State::Slides] {
+            super::phone::test::FORCE.set(Some(true));
+            let mut rig = Rig::open_sized(false, PHONE, |app| app.audit_setup(state, 0));
+            start(&mut rig);
+            click_named(&mut rig, end);
+            assert!(!showing(&rig), "{state:?}: the button leaves the show on");
+            start(&mut rig);
+            escape(&mut rig);
+            assert!(!showing(&rig), "{state:?}: Back leaves the show on");
+            super::phone::test::FORCE.set(Some(false));
+            let mut rig = Rig::open(false, |app| app.audit_setup(state, 0));
+            start(&mut rig);
+            assert!(!rig.controls.iter().any(|c| c.key.1 == end), "{state:?}: a button over the page with a mouse");
+        }
+        let mut rig = Rig::new(State::PhoneDoc, 0);
+        click_named(&mut rig, tr("phone.menu"));
+        assert!(rig.app.phone_drawer_open());
+        escape(&mut rig);
+        assert!(!rig.app.phone_drawer_open(), "Back leaves the menu open");
+    });
+}
