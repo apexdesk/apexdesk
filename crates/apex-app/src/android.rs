@@ -69,6 +69,18 @@ pub fn small_screen() -> bool {
     crate::app::phone_width(APP.get().and_then(|a| a.config().smallest_screen_width_dp()))
 }
 
+/// The system's light or dark theme, for "as the system" (the default):
+/// the window library doesn't tell it on Android. None when the system
+/// doesn't say. Asked each frame: it may change while the program runs.
+pub fn system_theme() -> Option<egui::Theme> {
+    use winit::platform::android::activity::ndk::configuration::UiModeNight;
+    match APP.get()?.config().ui_mode_night() {
+        UiModeNight::Yes => Some(egui::Theme::Dark),
+        UiModeNight::No => Some(egui::Theme::Light),
+        _ => None,
+    }
+}
+
 /// A line in the system log (`adb logcat -s ApexDesk`).
 pub fn log(text: &str) {
     #[link(name = "log")]

@@ -2371,6 +2371,7 @@ impl eframe::App for App {
             crate::android::visible(raw, ctx.pixels_per_point());
             crate::android::touch(ctx, raw);
             crate::touch::back_is_escape(raw);
+            raw.system_theme = crate::android::system_theme().or(raw.system_theme);
         }
         // A file dialog is open: the window paints but, like under a modal
         // dialog, takes no clicks or keys until it's answered. Android's
