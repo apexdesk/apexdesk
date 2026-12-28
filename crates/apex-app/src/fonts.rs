@@ -9,6 +9,8 @@ mod cjk;
 pub mod embedded;
 
 pub use cjk::note_text;
+#[cfg(test)]
+pub use cjk::noted;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -474,6 +476,15 @@ pub fn preview_font(name: &str, size: f32) -> FontId {
         d.families.get(&name.to_lowercase()).is_some_and(|f| f.faces[0].as_ref().or(f.faces.iter().flatten().next()).is_some_and(|x| x.3 < 3 << 20))
     });
     if small { font_for(Some(name), false, false, size).0 } else { FontId::proportional(size) }
+}
+
+/// At the end of a frame: text it noted needs a font not loaded yet
+/// (`note_text`), which `apply` loads in the next one. That one comes now,
+/// not when something moves: the text would show as boxes until then.
+pub fn repaint_for_noted(ctx: &egui::Context) {
+    if cjk::pending() && db().lock().is_ok_and(|d| d.defs.is_some()) {
+        ctx.request_repaint();
+    }
 }
 
 /// Registers the families requested since the last call. Call once per

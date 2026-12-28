@@ -301,6 +301,7 @@ impl App {
                 let mut open = None;
                 for p in self.settings.recent.iter().take(12) {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    crate::fonts::note_text(&name);
                     let icon = match apex_io::Format::from_path(p).map(apex_io::Format::kind) {
                         Some(apex_io::Kind::Sheet) => (Icon::Sheet, theme::SHEET_ACCENT),
                         Some(apex_io::Kind::Slides) => (Icon::Slides, theme::SLIDES_ACCENT),

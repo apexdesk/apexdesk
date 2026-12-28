@@ -1932,6 +1932,8 @@ impl App {
                 for p in self.settings.recent.iter().take(8) {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                    fonts::note_text(&name);
+                    fonts::note_text(&dir);
                     let text = RichText::new(format!("{name}   ")).strong();
                     let resp = ui.add(egui::Button::new(text).right_text(RichText::new(dir).weak()).frame(false).min_size(egui::vec2(420.0, 0.0)));
                     if resp.clicked() {
@@ -2949,6 +2951,7 @@ fn init(ctx: &egui::Context, settings: &Settings, started: Instant) {
     }
     let t_fonts = Instant::now();
     fonts::install(ctx);
+    ctx.on_end_pass("fonts-noted", std::sync::Arc::new(|ui: &mut egui::Ui| fonts::repaint_for_noted(ui.ctx())));
     widgets::set_recent_colors(settings.recent_colors.clone());
     common::set_recent_fonts(settings.recent_fonts.clone());
     crate::symbols::set_recent(settings.recent_symbols.clone());

@@ -157,7 +157,9 @@ pub fn show(ctx: &egui::Context) {
                 }
             }
         });
-        ui.label(egui::RichText::new(b.dir.display().to_string()).weak());
+        let dir = b.dir.display().to_string();
+        crate::fonts::note_text(&dir);
+        ui.label(egui::RichText::new(dir).weak());
         // Without access Android lists the folders but none of the files.
         #[cfg(target_os = "android")]
         no_access_note(ui);
@@ -282,6 +284,8 @@ fn row(ui: &mut egui::Ui, path: &Path, name: &str, is_dir: bool, selected: bool,
     if !ui.is_rect_visible(rect) {
         return r;
     }
+    // A name in Chinese, Japanese, Korean...: its font is loaded for it.
+    crate::fonts::note_text(name);
     let v = ui.style().interact_selectable(&r, selected);
     let painter = ui.painter_at(rect);
     if selected || r.hovered() || r.has_focus() {

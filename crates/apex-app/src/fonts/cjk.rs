@@ -220,6 +220,13 @@ pub fn note_text(s: &str) {
     }
 }
 
+/// Whether the scripts of `s` were noted.
+#[cfg(test)]
+pub fn noted(s: &str) -> bool {
+    let bits = s.chars().fold(0, |b, c| b | script(c));
+    bits & !SEEN.load(Ordering::Relaxed) == 0
+}
+
 /// Whether bold text has been laid out.
 static BOLD: AtomicBool = AtomicBool::new(false);
 

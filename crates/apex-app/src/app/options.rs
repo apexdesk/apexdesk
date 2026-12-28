@@ -360,6 +360,8 @@ fn general_page(ui: &mut egui::Ui, d: &mut OptionsDlg) {
                             d.lang.clear();
                         }
                         for l in crate::i18n::available() {
+                            // Each language's own name, in its script.
+                            crate::fonts::note_text(l.name);
                             if ui.selectable_label(d.lang == l.code, l.name).clicked() {
                                 d.lang = l.code.to_string();
                             }

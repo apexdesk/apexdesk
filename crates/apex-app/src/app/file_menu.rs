@@ -337,6 +337,8 @@ impl App {
             for p in self.settings.recent.iter().take(12) {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                crate::fonts::note_text(&name);
+                crate::fonts::note_text(&dir);
                 let r = ui.add(egui::Button::new(RichText::new(name).strong()).right_text(RichText::new(short_dir(&dir)).weak().small()).frame(false).min_size(vec2(260.0, 22.0)));
                 if r.on_hover_text(p.to_string_lossy()).clicked() {
                     open = Some(p.clone());

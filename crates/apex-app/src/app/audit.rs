@@ -2337,3 +2337,27 @@ fn error_notices_stay() {
         assert!(!open(&rig) && rig.app.toasts.is_empty(), "Escape leaves it");
     });
 }
+
+
+/// With the interface in English, names in other scripts bring their font:
+/// recent files on a phone's start screen, the desktop's and File's, and
+/// the languages' own names in Options.
+#[test]
+fn names_in_other_scripts_get_their_font() {
+    isolated("names_in_other_scripts_get_their_font", || {
+        let recent = |app: &mut App, name: &str| app.settings.recent = vec![PathBuf::from("/tmp").join(name)];
+        assert!(!crate::fonts::noted("测试") && !crate::fonts::noted("한국어") && !crate::fonts::noted("ملف"));
+        super::phone::test::FORCE.set(Some(true));
+        Rig::open_sized(false, PHONE, |app| recent(app, "测试.pdf"));
+        assert!(crate::fonts::noted("测试"), "a phone's recent files");
+        super::phone::test::FORCE.set(Some(false));
+        Rig::open(false, |app| recent(app, "ملف.pdf"));
+        assert!(crate::fonts::noted("ملف"), "the start screen's recent files");
+        let mut rig = Rig::new(State::PhoneStart, 0);
+        rig.app.open_options();
+        rig.settle();
+        let c = rig.controls.iter().find(|c| c.key.0 == "ComboBox" && c.key.1 == tr("menu.language")).cloned().expect("the language list");
+        assert!(rig.click(&c));
+        assert!(crate::fonts::noted("한국어"), "the languages in Options");
+    });
+}
