@@ -177,6 +177,10 @@ impl App {
                 View::Slides(_) | View::Pdf(_) | View::Db(_) | View::Note(_) => {}
             }
         }
+        // Also in View, which the start screen doesn't have.
+        if self.phone_in_full() && tip_item(ui, a, Icon::Window, tr("phone.compact"), tr("phone.compact_tip")) {
+            self.to_phone_ui();
+        }
         // The language is chosen in Options.
         if item(ui, a, Icon::Options, &dots("options.title"), "") {
             self.open_options();

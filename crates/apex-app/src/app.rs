@@ -1861,6 +1861,13 @@ impl App {
             ui.label(RichText::new(tr("start.tagline")).weak());
             ui.add_space(4.0);
             self.lic.badge(ui);
+            if self.phone_in_full() {
+                ui.add_space(12.0);
+                let back = egui::Button::new(tr("phone.compact")).min_size(egui::vec2(0.0, 40.0));
+                if ui.add(back).on_hover_text(tr("phone.compact_tip")).clicked() {
+                    self.to_phone_ui();
+                }
+            }
             ui.add_space(28.0);
             ui.horizontal(|ui| {
                 // Narrower buttons in a small window (their names wrap).

@@ -3,7 +3,8 @@
 //! folded to icons; the document under them, without the status bar. The
 //! menu (in the document's place while open) has the open files and the File menu's
 //! basics. Tablets keep the whole interface, and so may a phone (the
-//! menu's Full interface; View > Phone interface goes back).
+//! menu's Full interface; Phone interface, in File, in View and on the
+//! start screen, goes back).
 
 use eframe::egui::{self, Color32, RichText, vec2};
 
@@ -79,6 +80,18 @@ impl App {
     /// The phone interface shows.
     pub(super) fn phone(&self) -> bool {
         self.settings.phone_ui && phone_device()
+    }
+
+    /// A phone that shows the whole interface: what goes back to its own
+    /// must be in reach, with a file open or none.
+    pub(super) fn phone_in_full(&self) -> bool {
+        !self.settings.phone_ui && phone_device()
+    }
+
+    /// Back to the phone's interface.
+    pub(super) fn to_phone_ui(&mut self) {
+        self.settings.phone_ui = true;
+        self.settings.save();
     }
 
     /// The bar, the row of tools and the drawer (instead of the document

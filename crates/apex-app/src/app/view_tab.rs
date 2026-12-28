@@ -33,15 +33,22 @@ impl App {
     pub(super) fn view_tab(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
         let accent = self.accent();
         let kind = self.toolstrip_kind();
+        // A phone showing the whole interface: the way back to its own,
+        // the first group, as the last ones are past its screen.
+        let phone = self.phone_in_full();
         let Some(view) = self.tabs.get_mut(self.active).map(|t| &mut t.view) else { return };
         // The dark workspace darkens pages, cells, slides and notebook
         // pages; PDFs and databases have none of those.
         let workspace = matches!(view, View::Doc(_) | View::Sheet(_) | View::Slides(_) | View::Note(_));
         let macros = matches!(view, View::Doc(_) | View::Sheet(_) | View::Db(_));
-        // A phone showing the whole interface: the way back to its own.
-        let phone = super::phone::phone_device() && !self.settings.phone_ui;
         let mut to_phone = false;
         toolstrip::body(ui, Id::new(("view_toolstrip", kind)), accent, |b| {
+            if phone {
+                let a = b.accent();
+                b.group("phone.interface", Icon::Window, |ui| {
+                    to_phone |= toolstrip::large(ui, Icon::Window, tr("phone.compact"), tr("phone.compact_tip"), a, false).clicked();
+                });
+            }
             match &mut *view {
                 View::Sheet(v) => v.view_tab(b, shell),
                 View::Doc(v) => v.view_tab(b),
@@ -63,15 +70,9 @@ impl App {
             if macros {
                 common::macros_group(b, shell);
             }
-            if phone {
-                b.group("phone.interface", Icon::Window, |ui| {
-                    to_phone |= toolstrip::large(ui, Icon::Window, tr("phone.compact"), tr("phone.compact_tip"), a, false).clicked();
-                });
-            }
         });
         if to_phone {
-            self.settings.phone_ui = true;
-            self.settings.save();
+            self.to_phone_ui();
         }
     }
 }

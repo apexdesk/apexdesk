@@ -2411,3 +2411,50 @@ fn shows_end_without_a_keyboard() {
         assert!(!rig.app.phone_drawer_open(), "Back leaves the menu open");
     });
 }
+
+
+/// A phone showing the whole interface goes back to its own from the start
+/// screen, from File and from View, with buttons within its screen.
+#[test]
+fn full_interface_goes_back_to_the_phones() {
+    isolated("full_interface_goes_back_to_the_phones", || {
+        let within = |rig: &Rig| {
+            let name = tr("phone.compact");
+            let c = rig.controls.iter().find(|c| c.key.1 == name).cloned().unwrap_or_else(|| panic!("no \"{name}\""));
+            assert!(c.bounds.min.x >= 0.0 && c.bounds.max.x <= PHONE.x && c.bounds.max.y <= PHONE.y, "off the screen: {:?}", c.bounds);
+            c
+        };
+        let full = |rig: &mut Rig| {
+            click_named(rig, tr("phone.menu"));
+            click_named(rig, tr("phone.full"));
+            assert!(!rig.app.phone());
+        };
+        // Without a file: on the start screen, and in File.
+        let mut rig = Rig::new(State::PhoneStart, 0);
+        full(&mut rig);
+        let c = within(&rig);
+        assert!(rig.click(&c) && rig.app.phone(), "the start screen");
+        for state in [State::PhoneStart, State::PhoneDoc, State::PhoneSheet] {
+            let mut rig = Rig::new(state, 0);
+            full(&mut rig);
+            click_named(&mut rig, tr("menu.file"));
+            // The start screen's button, behind the menu, comes first.
+            let c = rig.controls.iter().rev().find(|c| c.key.1 == tr("phone.compact")).cloned().expect("File has it");
+            assert!(c.bounds.min.x >= 0.0 && c.bounds.min.x < PHONE.x / 2.0 && c.bounds.max.y <= PHONE.y, "{state:?}: {:?}", c.bounds);
+            assert!(rig.click(&c) && rig.app.phone(), "{state:?}: File");
+        }
+        // View: its group, folded or not, is the first.
+        for state in [State::PhoneDoc, State::PhoneSheet] {
+            let mut rig = Rig::new(state, 0);
+            full(&mut rig);
+            let kind = rig.app.toolstrip_kind();
+            rig.app.toolstrip_tab[kind] = super::view_tab::VIEW;
+            rig.settle();
+            if !rig.controls.iter().any(|c| c.key.1 == tr("phone.compact")) {
+                click_named(&mut rig, tr("phone.interface"));
+            }
+            let c = within(&rig);
+            assert!(rig.click(&c) && rig.app.phone(), "{state:?}: View");
+        }
+    });
+}
