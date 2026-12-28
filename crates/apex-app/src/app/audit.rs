@@ -2458,3 +2458,42 @@ fn full_interface_goes_back_to_the_phones() {
         }
     });
 }
+
+
+/// A list open in a dialog stays over it when the dialog is pressed and
+/// dragged (scrolled with a finger), and its items can be chosen.
+#[test]
+fn open_list_stays_over_its_dialog() {
+    isolated("open_list_stays_over_its_dialog", || {
+        for state in [State::PhoneStart, State::Doc] {
+            let mut rig = Rig::new(state, 0);
+            rig.app.open_options();
+            rig.settle();
+            let c = rig.controls.iter().find(|c| c.key.0 == "ComboBox" && c.key.1 == tr("menu.language")).cloned().expect("the language list");
+            let c = rig.shown(&c);
+            assert!(rig.click(&c));
+            let over = |rig: &Rig| {
+                let list = rig.ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Foreground && m.areas().is_visible(l)).last()).unwrap();
+                egui::Popup::is_id_open(&rig.ctx, list.id)
+            };
+            assert!(over(&rig), "{state:?}: opened under the dialog");
+            // The dialog's title, off the list.
+            let title = rig.ctx.memory(|m| m.area_rect(m.top_modal_layer().unwrap().id)).unwrap().left_top() + vec2(40.0, 20.0);
+            let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            rig.frame(vec![Event::PointerMoved(title), press(title, true)]);
+            assert!(over(&rig), "{state:?}: under the dialog once pressed");
+            let to = title + vec2(0.0, 60.0);
+            rig.frame(vec![Event::PointerMoved(to)]);
+            rig.frame(vec![press(to, false)]);
+            rig.settle();
+            assert!(over(&rig), "{state:?}: under the dialog once dragged");
+            let c = rig.controls.iter().find(|c| c.key.1 == "Español").cloned().expect("Español in the list");
+            assert!(rig.click(&c), "{state:?}: out of reach");
+            assert!(rig.controls.iter().any(|c| c.key.0 == "ComboBox" && c.key.1 == tr("menu.language")) && !egui::Popup::is_any_open(&rig.ctx));
+            // OK takes it.
+            click_named(&mut rig, tr("dialog.ok"));
+            assert_eq!(rig.app.settings.lang, "es", "{state:?}");
+            crate::i18n::set("en");
+        }
+    });
+}

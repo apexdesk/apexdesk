@@ -2962,6 +2962,7 @@ fn init(ctx: &egui::Context, settings: &Settings, started: Instant) {
     let t_fonts = Instant::now();
     fonts::install(ctx);
     ctx.on_end_pass("fonts-noted", std::sync::Arc::new(|ui: &mut egui::Ui| fonts::repaint_for_noted(ui.ctx())));
+    ctx.on_end_pass("popups-over-dialog", std::sync::Arc::new(|ui: &mut egui::Ui| widgets::popups_over_dialog(ui.ctx())));
     widgets::set_recent_colors(settings.recent_colors.clone());
     common::set_recent_fonts(settings.recent_fonts.clone());
     crate::symbols::set_recent(settings.recent_symbols.clone());

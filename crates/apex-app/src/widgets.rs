@@ -443,6 +443,28 @@ pub fn dialog_room(ctx: &egui::Context) -> Vec2 {
     (ctx.content_rect().size() - frame - vec2(0.0, chrome)).max(vec2(160.0, 80.0))
 }
 
+/// At the end of a frame: the open lists and menus of a dialog stay over
+/// it. Both share a layer order, where a press brings the area under it to
+/// the front: scrolling the dialog with the list open (a finger's drag, no
+/// click that closes it) left the list behind it, out of reach.
+pub fn popups_over_dialog(ctx: &egui::Context) {
+    if !egui::Popup::is_any_open(ctx) {
+        return;
+    }
+    let Some(dialog) = ctx.memory(|m| m.top_modal_layer()) else { return };
+    // egui sorts the layers after this: those asked to the front keep the
+    // order they had among themselves. So what is over the dialog (a list, a
+    // menu and its submenus) asks for it too, whether the dialog did or not,
+    // and so does an open list that is behind.
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == dialog.order && m.areas().is_visible(l)).collect());
+    let at = layers.iter().position(|l| *l == dialog).unwrap_or(0);
+    for (i, l) in layers.into_iter().enumerate() {
+        if i > at || (i < at && egui::Popup::is_id_open(ctx, l.id)) {
+            ctx.move_to_top(l);
+        }
+    }
+}
+
 /// Windows on a narrow screen (a phone's): see [`FitWindow::show_fit`].
 pub trait FitWindow {
     fn show_fit<R>(self, ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<Option<R>>>;
